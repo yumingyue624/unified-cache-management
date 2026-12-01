@@ -42,12 +42,12 @@ export function describeLayout(config) {
     };
 }
 
-function alignSlice(length) {
-    return Math.ceil(length / ASU_ALIGNMENT) * ASU_ALIGNMENT;
+function alignOffset(offset) {
+    return Math.ceil(offset / ASU_ALIGNMENT) * ASU_ALIGNMENT;
 }
 
 function asuValueSize(sliceLengths) {
-    return sliceLengths.reduce((bytes, length) => bytes + alignSlice(length), 0);
+    return sliceLengths.reduce((endOffset, length) => alignOffset(endOffset) + length, 0);
 }
 
 export function getInputErrors(config) {
@@ -80,7 +80,7 @@ export function getInputErrors(config) {
             errors.blockSize = 'Enter a positive block size that is a multiple of 128.';
         } else {
             const { mainLengths, indexerLengths } = describeLayout(config);
-            if ([...mainLengths, ...indexerLengths].some(length => alignSlice(length) > ASU_MAX_ENTRY_LENGTH)) {
+            if ([...mainLengths, ...indexerLengths].some(length => length > ASU_MAX_ENTRY_LENGTH)) {
                 errors.blockSize = 'This block size produces a slice larger than one ASU I/O entry.';
             }
         }
@@ -102,20 +102,23 @@ export function calculateLayout(config) {
     const objects = [];
     let startLayer = 0;
     for (const [stage, layers] of stageLayers.entries()) {
-        const mainSlices = [];
+        const kvSlices = [];
         const indexerSlices = [];
         for (let layer = startLayer; layer < startLayer + layers; layer++) {
-            mainSlices.push(...layout.mainLengths);
-            if (config.engine === 'sglang' || layer < 2 || (layer - 2) % 4 === 0) {
+            kvSlices.push(...layout.mainLengths);
+            if (config.engine === 'sglang') {
                 indexerSlices.push(...layout.indexerLengths);
+            } else if (layer < 2 || (layer - 2) % 4 === 0) {
+                // Ascend stores each layer's main KV before its indexer buffers.
+                kvSlices.push(...layout.indexerLengths);
             }
         }
         if (config.engine === 'ascend') {
             const namespace = pp === 1 ? baseNamespace : `${baseNamespace}_pp${stage}`;
-            objects.push({ namespace, bytes: asuValueSize([...mainSlices, ...indexerSlices]) });
+            objects.push({ namespace, bytes: asuValueSize(kvSlices) });
         } else {
             // The v0.5.20 direct linker key has a _cpN_ppN_k or _cpN_ppN_indexer suffix.
-            objects.push({ namespace: `${baseNamespace}_k_pp${stage}`, bytes: asuValueSize(mainSlices) });
+            objects.push({ namespace: `${baseNamespace}_k_pp${stage}`, bytes: asuValueSize(kvSlices) });
             objects.push({ namespace: `${baseNamespace}_indexer_pp${stage}`, bytes: asuValueSize(indexerSlices) });
         }
         startLayer += layers;

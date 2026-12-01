@@ -143,7 +143,7 @@
                 <h3 class="formula-header" id="formula-title"></h3>
                 <div class="formula-content">
                     <p id="formula-layout"></p>
-                    <p class="formula-breakdown">Each slice is rounded up to a multiple of 512 B. The sum is the ASU value size for the namespace.</p>
+                    <p class="formula-breakdown">Each slice starts at a 512 B-aligned offset and keeps its original length. The ASU value size is the final slice's offset plus its length.</p>
                 </div>
             </div>
         </section>
