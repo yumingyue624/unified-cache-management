@@ -38,7 +38,9 @@ export function describeLayout(config) {
         label: 'SGLang v0.5.20 · Mooncake direct linker',
         mainLengths: [mainWidth * pageSize],
         indexerLengths: [(INDEXER_DIM + 4) * pageSize],
-        indexerNote: 'The direct linker exports one indexer buffer per layer. KV and indexer are separate objects.',
+        indexerNote: 'SGLang uses FP8 for Indexer K and FP32 for its scale, regardless of the Main KV Dtype. '
+            + 'K and scale are stored together, so each layer has one Indexer slice per page: '
+            + '64 × (128 B for K + 4 B for scale) = 8,448 B. Main KV and Indexer are separate objects.',
     };
 }
 
@@ -81,7 +83,7 @@ export function getInputErrors(config) {
         } else {
             const { mainLengths, indexerLengths } = describeLayout(config);
             if ([...mainLengths, ...indexerLengths].some(length => length > ASU_MAX_ENTRY_LENGTH)) {
-                errors.blockSize = 'This block size produces a slice larger than one ASU I/O entry.';
+                errors.blockSize = 'This block size produces a slice larger than one I/O entry.';
             }
         }
     } else if (Number(config.pageSize) !== SGLANG_CUDA_PAGE_SIZE) {

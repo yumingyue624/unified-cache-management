@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ASU KV Cache Calculator</title>
+    <title>KV Cache Namespace and Value Size Calculator</title>
     <link rel="stylesheet" href="styles.css">
     <script type="module" src="asu_kv_cache_calculator.js"></script>
     <style>
@@ -126,7 +126,7 @@
                                     <thead><tr><th scope="col">Namespace</th><th scope="col">Value Size</th></tr></thead>
                                     <tbody id="block-sizes"></tbody>
                                 </table>
-                                <p>Use the exact byte value to configure ASU.</p>
+                                <p>Value Size is the size of one object in the corresponding namespace.</p>
                             </div>
                         </section>
                         <section class="formula-card">
@@ -143,7 +143,7 @@
                 <h3 class="formula-header" id="formula-title"></h3>
                 <div class="formula-content">
                     <p id="formula-layout"></p>
-                    <p class="formula-breakdown">Each slice starts at a 512 B-aligned offset and keeps its original length. The ASU value size is the final slice's offset plus its length.</p>
+                    <p class="formula-breakdown">Each slice starts at a 512 B-aligned offset and keeps its original length.</p>
                 </div>
             </div>
         </section>
