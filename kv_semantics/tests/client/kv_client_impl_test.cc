@@ -981,6 +981,96 @@ TEST(KvClientImplTest, Dispatch_DefaultsToBatchProtocolForSingleEntry)
               std::vector<AsuOpType>({AsuOpType::BATCH_STORE, AsuOpType::BATCH_LOAD}));
 }
 
+TEST(KvClientImplTest, Offsets_OrderedRangesKeepIndependentReadAndWriteCursors)
+{
+    auto state = std::make_shared<TestState>();
+    auto client = CreateKvClient(MakeFactory(state));
+    auto config = MakeConfig({10});
+    config.namespaceOffsetAlignments.emplace(
+        "cache", NamespaceOffsetAlignment{OffsetAlignmentMode::ORDERED, 768});
+    ASSERT_TRUE(client->Init(config).ok());
+
+    std::array<std::byte, 512> data{};
+    std::vector<RegisteredMemory> memory;
+    ASSERT_TRUE(
+        client
+            ->RegisterRegions(
+                {
+                    {MemoryType::HOST, reinterpret_cast<uintptr_t>(data.data()), data.size()}
+    },
+                memory)
+            .ok());
+    ASSERT_EQ(memory.size(), 1U);
+    auto slice = [&](uint32_t offset, std::size_t destination) {
+        auto region = memory[0].region;
+        region.addr += destination;
+        region.size = 256;
+        return KVBuffer{
+            CacheKey::FromString("block"), {region, memory[0].handle},
+             offset
+        };
+    };
+    IoOptions options;
+    options.kvns = "cache";
+    TaskId taskId = kInvalidTaskId;
+    TaskResult result;
+    ASSERT_TRUE(client->StoreAsync({slice(0, 0)}, taskId, options).ok());
+    ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
+    ASSERT_TRUE(client->LoadAsync({slice(0, 0), slice(0, 256)}, taskId, options).ok());
+    ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
+    ASSERT_EQ(state->submittedEntries.size(), 2U);
+    EXPECT_EQ(state->submittedEntries[0].offset, 0U);
+    EXPECT_EQ(state->submittedEntries[1].offset, 0U);
+    for (const bool load : {false, true}) {
+        ASSERT_TRUE((load ? client->LoadAsync({slice(256, 256)}, taskId, options)
+                          : client->StoreAsync({slice(256, 256)}, taskId, options))
+                        .ok());
+        ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
+        ASSERT_EQ(state->submittedEntries.size(), 1U);
+        EXPECT_EQ(state->submittedEntries[0].offset, 512U);
+        EXPECT_EQ(state->submittedEntries[0].buffer.region.size, 256U);
+        EXPECT_EQ(state->submittedEntries[0].buffer.region.addr,
+                  reinterpret_cast<uintptr_t>(data.data() + 256));
+    }
+    ASSERT_TRUE(client->LoadAsync({slice(256, 256)}, taskId, options).ok());
+    EXPECT_EQ(client->Wait(taskId, 100, result).code, StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(KvClientImplTest, Offsets_FixedSlicesAcceptOutOfOrderReads)
+{
+    auto state = std::make_shared<TestState>();
+    auto client = CreateKvClient(MakeFactory(state));
+    auto config = MakeConfig({10});
+    config.namespaceOffsetAlignments.emplace(
+        "cache", NamespaceOffsetAlignment{OffsetAlignmentMode::FIXED_SLICE, 8448});
+    ASSERT_TRUE(client->Init(config).ok());
+
+    std::array<std::byte, 8448> data{};
+    std::vector<RegisteredMemory> memory;
+    ASSERT_TRUE(
+        client
+            ->RegisterRegions(
+                {
+                    {MemoryType::HOST, reinterpret_cast<uintptr_t>(data.data()), data.size()}
+    },
+                memory)
+            .ok());
+    ASSERT_EQ(memory.size(), 1U);
+    const KVBuffer entry{
+        CacheKey::FromString("block"), {memory[0].region, memory[0].handle},
+         16896
+    };
+    IoOptions options;
+    options.kvns = "cache";
+    TaskId taskId = kInvalidTaskId;
+    TaskResult result;
+    ASSERT_TRUE(client->LoadAsync({entry}, taskId, options).ok());
+    ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
+    ASSERT_EQ(state->submittedEntries.size(), 1U);
+    EXPECT_EQ(state->submittedEntries[0].offset, 17408U);
+    EXPECT_EQ(state->submittedEntries[0].buffer.region.size, 8448U);
+}
+
 TEST(KvClientImplTest, Input_EmptyStoreCreatesCompletableEmptyTask)
 {
     auto state = std::make_shared<TestState>();

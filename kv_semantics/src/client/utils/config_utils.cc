@@ -187,6 +187,34 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                                          "duplicate namespace: " + namespaceName);
                 }
             }
+        } else if (key == "client.namespace_offset_alignments") {
+            for (const auto& entry : SplitConfigValue(value, ',')) {
+                const auto sizePos = entry.rfind(':');
+                const auto modePos = sizePos == std::string::npos || sizePos == 0
+                                         ? std::string::npos
+                                         : entry.rfind(':', sizePos - 1);
+                const auto namespaceName = TrimConfigValue(entry.substr(0, modePos));
+                std::size_t bytes;
+                if (modePos == std::string::npos || namespaceName.empty() ||
+                    !ParseValueSize(TrimConfigValue(entry.substr(sizePos + 1)), bytes)) {
+                    return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                         "invalid namespace offset alignment: " + entry);
+                }
+                const auto modeName =
+                    TrimConfigValue(entry.substr(modePos + 1, sizePos - modePos - 1));
+                if (modeName != "ordered" && modeName != "fixed") {
+                    return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                         "invalid namespace alignment mode: " + modeName);
+                }
+                const auto mode = modeName == "ordered" ? OffsetAlignmentMode::ORDERED
+                                                        : OffsetAlignmentMode::FIXED_SLICE;
+                if (!config.namespaceOffsetAlignments
+                         .emplace(namespaceName, NamespaceOffsetAlignment{mode, bytes})
+                         .second) {
+                    return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                         "duplicate namespace offset alignment: " + namespaceName);
+                }
+            }
         } else if (key == "inference.engine") {
             if (value == "vllm_ascend") {
                 config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;

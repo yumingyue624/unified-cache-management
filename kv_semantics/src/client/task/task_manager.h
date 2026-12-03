@@ -23,9 +23,12 @@
  * */
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <unordered_map>
+#include <vector>
 #include "task_context.h"
 #include "task_manager_base.h"
 
@@ -39,6 +42,8 @@ public:
     Status Wait(TaskId taskId, std::uint64_t waitTimeoutMs, TaskResult& result);
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
+    Status ConfigureOffsets(const KvClientConfig& config);
+    void ResetOffsets();
 
     static void CompleteWithError(const ClientTaskPtr& task, const Status& status);
     static void CompleteTransportTask(const ClientTaskPtr& task, std::size_t transportTaskIndex,
@@ -49,8 +54,60 @@ public:
     static void Finalize(const ClientTaskPtr& task);
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    struct CursorKey {
+        std::uint32_t gnsid;
+        BinaryKey keyBytes;
+
+        bool operator==(const CursorKey& other) const
+        {
+            return gnsid == other.gnsid && keyBytes == other.keyBytes;
+        }
+    };
+
+    struct CursorKeyHash {
+        std::size_t operator()(const CursorKey& key) const;
+    };
+
+    struct OffsetCursor {
+        std::uint64_t rawEnd{0};
+        std::uint64_t asuEnd{0};
+    };
+
+    struct ActiveCursor {
+        OffsetCursor offset;
+        Clock::time_point updatedAt;
+    };
+
+    struct MappedSlice {
+        std::uint32_t rawOffset;
+        std::uint32_t length;
+        std::uint32_t asuOffset;
+    };
+
+    struct CursorUpdate {
+        OffsetCursor offset;
+        std::vector<MappedSlice> slices;
+        bool complete{false};
+    };
+
+    using CursorMap = std::unordered_map<CursorKey, ActiveCursor, CursorKeyHash>;
+    using CursorUpdates = std::unordered_map<CursorKey, CursorUpdate, CursorKeyHash>;
+
+    Status AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates, bool load);
+    static Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
+                                    CursorUpdate& update, bool load);
+    void PruneOffsets(Clock::time_point now);
+
+    std::unordered_map<std::uint32_t, NamespaceOffsetAlignment> offsetAlignments_;
+    // These maps are only touched by the client worker after initialization.
+    CursorMap readCursors_;
+    CursorMap writeCursors_;
+    Clock::time_point nextOffsetPrune_{};
+
     static Status BuildTransportTasks(const ClientTaskPtr& task);
-    static Status DispatchTask(const ClientTaskPtr& task);
+    static Status DispatchTask(const ClientTaskPtr& task, std::size_t& dispatched);
     static Status BuildResult(const ClientTaskPtr& task, TaskResult& result);
     static Status WaitContext(const ClientTaskPtr& task, std::uint64_t waitTimeoutMs,
                               TaskResult& result);
