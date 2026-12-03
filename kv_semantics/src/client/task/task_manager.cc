@@ -24,7 +24,9 @@
 #include "task_manager.h"
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include "kv_client_impl.h"
 #include "kv_metrics/metrics.h"
@@ -34,6 +36,14 @@
 namespace kv {
 
 namespace {
+
+constexpr std::uint64_t kMaxIoOffset = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint64_t kMaxIoLength = 0xffffff;
+
+std::uint64_t AlignOffset(std::uint64_t offset, std::uint64_t alignment)
+{
+    return (offset + alignment - 1) / alignment * alignment;
+}
 
 const char* AsuOpTypeName(AsuOpType opType)
 {
@@ -133,6 +143,125 @@ Status ClientTaskManager::Drain(std::uint64_t waitTimeoutMs)
     return finalStatus;
 }
 
+std::size_t ClientTaskManager::CursorKeyHash::operator()(const CursorKey& key) const
+{
+    const std::string_view bytes{reinterpret_cast<const char*>(key.keyBytes.data()),
+                                 key.keyBytes.size()};
+    const auto hash = std::hash<std::string_view>{}(bytes);
+    return hash ^ (key.gnsid + 0x9e3779b9U + (hash << 6) + (hash >> 2));
+}
+
+Status ClientTaskManager::ConfigureOffsets(
+    const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes)
+{
+    if (config.offsetAlignmentBytes < 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset alignment cannot be negative");
+    }
+    offsetAlignmentBytes_ = config.offsetAlignmentBytes;
+    engine_ = config.keyResolution.engine;
+    valueSizes_ = &valueSizes;
+    return Status::OK();
+}
+
+void ClientTaskManager::ResetOffsets()
+{
+    readCursors_.clear();
+    writeCursors_.clear();
+}
+
+Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
+                                            CursorUpdate& update, bool load) const
+{
+    const auto rawOffset = entry.offset;
+    const auto length = entry.buffer.region.size;
+    auto& cursor = update.offset;
+    if (rawOffset != cursor.rawEnd || update.complete) {
+        if (load) {
+            const auto it = std::lower_bound(
+                update.slices.begin(), update.slices.end(), rawOffset,
+                [](const MappedSlice& slice, auto offset) { return slice.rawOffset < offset; });
+            if (it != update.slices.end() && it->rawOffset == rawOffset && it->length == length) {
+                entry.offset = it->asuOffset;
+                return Status::OK();
+            }
+        }
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "non-consecutive ordered slice offset");
+    }
+
+    const auto asuOffset = AlignOffset(cursor.asuEnd, offsetAlignmentBytes_);
+    if (asuOffset > kMaxIoOffset || asuOffset + length > objectSize) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "aligned slice exceeds object size or offset limit");
+    }
+    entry.offset = static_cast<std::uint32_t>(asuOffset);
+    cursor.rawEnd += length;
+    cursor.asuEnd = asuOffset + length;
+    update.complete = cursor.asuEnd == objectSize;
+    if (load) {
+        update.slices.push_back({rawOffset, static_cast<std::uint32_t>(length), entry.offset});
+    }
+    return Status::OK();
+}
+
+Status ClientTaskManager::AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entries) const
+{
+    // SGLang sends equal-length slices for each object, so the slice length is the raw stride.
+    for (auto& entry : entries) {
+        const auto length = entry.buffer.region.size;
+        if (length == 0 || length > kMaxIoLength || entry.offset % length != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid fixed slice range");
+        }
+        const auto asuOffset = entry.offset / length * AlignOffset(length, offsetAlignmentBytes_);
+        if (asuOffset > kMaxIoOffset) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "aligned offset exceeds offset limit");
+        }
+        entry.offset = static_cast<std::uint32_t>(asuOffset);
+    }
+    return Status::OK();
+}
+
+Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates,
+                                       bool load)
+{
+    if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
+    if (engine_ == InferenceEngine::SGLANG) { return AlignFixedOffsets(task.entries); }
+    if (engine_ != InferenceEngine::VLLM_ASCEND) { return Status::OK(); }
+    const auto& entries = task.entries;
+    for (std::size_t first = 0; first < entries.size();) {
+        const CursorKey key{entries[first].key.gnsid, entries[first].key.keyBytes};
+        auto last = first + 1;
+        while (last < entries.size() && entries[last].key.gnsid == key.gnsid &&
+               entries[last].key.keyBytes == key.keyBytes) {
+            ++last;
+        }
+        const auto size = valueSizes_->find(key.gnsid);
+        if (size == valueSizes_->end() || size->second == 0 ||
+            size->second > kMaxIoOffset + kMaxIoLength) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "ordered offset alignment requires a valid namespace value size: gnsid=" +
+                    std::to_string(key.gnsid));
+        }
+        auto [it, inserted] = updates.try_emplace(key);
+        auto& update = it->second;
+        if (inserted && entries[first].offset != 0) {
+            const auto active = cursors.find(key);
+            if (active != cursors.end()) { update.offset = active->second; }
+        }
+        for (auto index = first; index < last; ++index) {
+            auto& entry = task.entries[index];
+            if (entry.buffer.region.size == 0 || entry.buffer.region.size > kMaxIoLength) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid ordered slice length");
+            }
+            auto status = AlignOrderedSlice(entry, size->second, update, load);
+            if (!status.ok()) { return status; }
+        }
+        first = last;
+    }
+    return Status::OK();
+}
+
 Status ClientTaskManager::Process(const ClientTaskPtr& task)
 {
     if (!task) {
@@ -140,12 +269,33 @@ Status ClientTaskManager::Process(const ClientTaskPtr& task)
     }
     task->state.store(ClientTaskState::INFLIGHT, std::memory_order_release);
 
-    auto status = BuildTransportTasks(task);
+    const bool load = task->opType == AsuOpType::LOAD || task->opType == AsuOpType::BATCH_LOAD;
+    auto& cursors = load ? readCursors_ : writeCursors_;
+    CursorUpdates updates;
+    auto status = AlignOffsets(*task, cursors, updates, load);
+    if (status.ok()) { status = BuildTransportTasks(task); }
     if (!status.ok()) {
         CompleteWithError(task, status);
         return status;
     }
-    const auto dispatchStatus = DispatchTask(task);
+    std::size_t dispatched = 0;
+    const auto dispatchStatus = DispatchTask(task, dispatched);
+    if (!updates.empty()) {
+        // Keep the old cursor for keys whose transport task was never submitted.
+        for (auto index = dispatched; index < task->transportTasks.size(); ++index) {
+            for (const auto& entry : task->transportTasks[index]->entries) {
+                const auto& key = entry.key;
+                updates.erase(CursorKey{key.gnsid, key.keyBytes});
+            }
+        }
+        for (const auto& [key, update] : updates) {
+            if (update.complete) {
+                cursors.erase(key);
+            } else {
+                cursors.insert_or_assign(key, update.offset);
+            }
+        }
+    }
     if (dispatchStatus.ok()) {
         metrics::UpdateStats(KV_METRIC("kv_client_task_process_duration_seconds"),
                              std::chrono::duration<double>(std::chrono::steady_clock::now() -
@@ -313,7 +463,7 @@ Status ClientTaskManager::BuildTransportTasks(const ClientTaskPtr& task)
     return Status::OK();
 }
 
-Status ClientTaskManager::DispatchTask(const ClientTaskPtr& task)
+Status ClientTaskManager::DispatchTask(const ClientTaskPtr& task, std::size_t& dispatched)
 {
     if (task->transportTasks.empty()) {
         std::lock_guard<std::mutex> lock(task->waitMu);
@@ -321,7 +471,8 @@ Status ClientTaskManager::DispatchTask(const ClientTaskPtr& task)
         return Status::OK();
     }
 
-    for (std::size_t taskIndex = 0; taskIndex < task->transportTasks.size(); ++taskIndex) {
+    for (; dispatched < task->transportTasks.size(); ++dispatched) {
+        const auto taskIndex = dispatched;
         auto& transportTask = task->transportTasks[taskIndex];
         auto transport = transportTask->transport.lock();
 

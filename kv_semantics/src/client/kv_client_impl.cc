@@ -135,6 +135,8 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
+    auto offsetStatus = taskManager_.ConfigureOffsets(config, valueSizesByGnsid_);
+    if (!offsetStatus.ok()) { return offsetStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
@@ -202,6 +204,7 @@ Status KvClientImpl::Shutdown()
     workerCv_.notify_one();
     JoinBackgroundRefresh();
     if (worker_.joinable()) { worker_.join(); }
+    taskManager_.ResetOffsets();
 
     std::shared_ptr<ViewSnapshot> snapshot;
     std::vector<std::shared_ptr<AsuTransport>> retiredTransports;
