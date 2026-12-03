@@ -42,7 +42,8 @@ public:
     Status Wait(TaskId taskId, std::uint64_t waitTimeoutMs, TaskResult& result);
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
-    Status ConfigureOffsets(const KvClientConfig& config);
+    Status ConfigureOffsets(const KvClientConfig& config,
+                            const std::unordered_map<std::uint32_t, std::size_t>& valueSizes);
     void ResetOffsets();
 
     static void CompleteWithError(const ClientTaskPtr& task, const Status& status);
@@ -96,12 +97,15 @@ private:
     using CursorUpdates = std::unordered_map<CursorKey, CursorUpdate, CursorKeyHash>;
 
     Status AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates, bool load);
+    Status AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entries) const;
     Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize, CursorUpdate& update,
                              bool load) const;
     void PruneOffsets(Clock::time_point now);
 
     int offsetAlignmentBytes_{kAlignmentBytes};
-    std::unordered_map<std::uint32_t, SliceLayout> sliceLayouts_;
+    InferenceEngine engine_{InferenceEngine::GENERIC};
+    // Owned by the client and stable from worker startup through join.
+    const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
     // These maps are only touched by the client worker after initialization.
     CursorMap readCursors_;
     CursorMap writeCursors_;

@@ -135,7 +135,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
-    auto offsetStatus = taskManager_.ConfigureOffsets(config);
+    auto offsetStatus = taskManager_.ConfigureOffsets(config, valueSizesByGnsid_);
     if (!offsetStatus.ok()) { return offsetStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);

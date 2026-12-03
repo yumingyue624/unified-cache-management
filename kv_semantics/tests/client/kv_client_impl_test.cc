@@ -986,52 +986,51 @@ TEST(KvClientImplTest, Offsets_OrderedRangesKeepIndependentReadAndWriteCursors)
     auto state = std::make_shared<TestState>();
     auto client = CreateKvClient(MakeFactory(state));
     auto config = MakeConfig({10});
-    config.sliceLayouts.emplace("cache", SliceLayout{SliceLayoutMode::ORDERED, 768});
+    config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+    config.namespaceValueSizes.emplace("cache_group0_pp0", 640);
     ASSERT_TRUE(client->Init(config).ok());
 
     std::array<std::byte, 512> data{};
+    const MemoryRegion region{MemoryType::HOST, reinterpret_cast<uintptr_t>(data.data()),
+                              data.size()};
     std::vector<RegisteredMemory> memory;
-    ASSERT_TRUE(
-        client
-            ->RegisterRegions(
-                {
-                    {MemoryType::HOST, reinterpret_cast<uintptr_t>(data.data()), data.size()}
-    },
-                memory)
-            .ok());
+    ASSERT_TRUE(client->RegisterRegions({region}, memory).ok());
     ASSERT_EQ(memory.size(), 1U);
-    auto slice = [&](uint32_t offset, std::size_t destination) {
-        auto region = memory[0].region;
-        region.addr += destination;
-        region.size = 256;
-        return KVBuffer{
-            CacheKey::FromString("block"), {region, memory[0].handle},
-             offset
-        };
+    const auto key = CacheKey::FromString("model@group:0@pp_rank:0@block");
+    auto slice = [&](std::uint32_t offset, std::size_t destination, std::size_t length) {
+        auto buffer = Buffer{memory[0].region, memory[0].handle};
+        buffer.region.addr += destination;
+        buffer.region.size = length;
+        return KVBuffer{key, buffer, offset};
     };
     IoOptions options;
-    options.kvns = "cache";
     TaskId taskId = kInvalidTaskId;
     TaskResult result;
-    ASSERT_TRUE(client->StoreAsync({slice(0, 0)}, taskId, options).ok());
+    options.kvns = "unconfigured";
+    ASSERT_TRUE(client->StoreAsync({slice(0, 0, 256)}, taskId, options).ok());
+    EXPECT_EQ(client->Wait(taskId, 100, result).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_TRUE(state->submittedEntries.empty());
+
+    options.kvns = "cache";
+    ASSERT_TRUE(client->StoreAsync({slice(0, 0, 256)}, taskId, options).ok());
     ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
-    ASSERT_TRUE(client->LoadAsync({slice(0, 0), slice(0, 256)}, taskId, options).ok());
+    ASSERT_TRUE(client->LoadAsync({slice(0, 0, 256), slice(0, 256, 256)}, taskId, options).ok());
     ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
     ASSERT_EQ(state->submittedEntries.size(), 2U);
     EXPECT_EQ(state->submittedEntries[0].offset, 0U);
     EXPECT_EQ(state->submittedEntries[1].offset, 0U);
     for (const bool load : {false, true}) {
-        ASSERT_TRUE((load ? client->LoadAsync({slice(256, 256)}, taskId, options)
-                          : client->StoreAsync({slice(256, 256)}, taskId, options))
+        ASSERT_TRUE((load ? client->LoadAsync({slice(256, 256, 128)}, taskId, options)
+                          : client->StoreAsync({slice(256, 256, 128)}, taskId, options))
                         .ok());
         ASSERT_TRUE(client->Wait(taskId, 100, result).ok());
         ASSERT_EQ(state->submittedEntries.size(), 1U);
         EXPECT_EQ(state->submittedEntries[0].offset, 512U);
-        EXPECT_EQ(state->submittedEntries[0].buffer.region.size, 256U);
+        EXPECT_EQ(state->submittedEntries[0].buffer.region.size, 128U);
         EXPECT_EQ(state->submittedEntries[0].buffer.region.addr,
                   reinterpret_cast<uintptr_t>(data.data() + 256));
     }
-    ASSERT_TRUE(client->LoadAsync({slice(256, 256)}, taskId, options).ok());
+    ASSERT_TRUE(client->LoadAsync({slice(256, 256, 128)}, taskId, options).ok());
     EXPECT_EQ(client->Wait(taskId, 100, result).code, StatusCode::INVALID_ARGUMENT);
 }
 
@@ -1051,16 +1050,15 @@ TEST(KvClientImplTest, Offsets_FixedSlicesAcceptOutOfOrderReads)
         auto state = std::make_shared<TestState>();
         auto client = CreateKvClient(MakeFactory(state));
         auto config = MakeConfig({10});
+        config.keyResolution.engine = InferenceEngine::SGLANG;
         config.offsetAlignmentBytes = alignment;
-        config.sliceLayouts.emplace("cache",
-                                    SliceLayout{SliceLayoutMode::FIXED_SLICE, data.size()});
         ASSERT_TRUE(client->Init(config).ok());
 
         std::vector<RegisteredMemory> memory;
         ASSERT_TRUE(client->RegisterRegions({region}, memory).ok());
         ASSERT_EQ(memory.size(), 1U);
         const Buffer buffer{memory[0].region, memory[0].handle};
-        const KVBuffer entry{CacheKey::FromString("block"), buffer, rawOffset};
+        const KVBuffer entry{CacheKey::FromString("model_block_cp0_pp0_k"), buffer, rawOffset};
         IoOptions options;
         options.kvns = "cache";
         TaskId taskId = kInvalidTaskId;
@@ -1131,7 +1129,7 @@ TEST(KvClientImplTest, Config_LoadFromFileProvidesClientInitConfig)
         ASSERT_TRUE(configFile.is_open());
         configFile << "client.client_id=file-init-test\n";
         configFile << "client.offset_alignment=0\n";
-        configFile << "client.slice_layouts=cache:fixed:8448\n";
+        configFile << "client.namespace_value_sizes=cache:8448\n";
         configFile << "client.asu_shared_provider=1\n";
         configFile << "client.hash_table.type=RING_HASH\n";
         configFile << "client.ring_hash.virtual_node_count=128\n";
@@ -1163,9 +1161,8 @@ TEST(KvClientImplTest, Config_LoadFromFileProvidesClientInitConfig)
     ASSERT_TRUE(status.ok()) << status.message;
     EXPECT_EQ(config.clientId, "file-init-test");
     EXPECT_EQ(config.offsetAlignmentBytes, 0);
-    ASSERT_EQ(config.sliceLayouts.count("cache"), 1U);
-    EXPECT_EQ(config.sliceLayouts.at("cache").mode, SliceLayoutMode::FIXED_SLICE);
-    EXPECT_EQ(config.sliceLayouts.at("cache").bytes, 8448U);
+    ASSERT_EQ(config.namespaceValueSizes.count("cache"), 1U);
+    EXPECT_EQ(config.namespaceValueSizes.at("cache"), 8448U);
     EXPECT_EQ(config.sharedProviderMode, SharedProviderMode::SHARED);
     EXPECT_EQ(config.attrs.at("hash_table.type"), "RING_HASH");
     EXPECT_EQ(config.attrs.at("ring_hash.virtual_node_count"), "128");
@@ -2609,6 +2606,7 @@ TEST(KvClientImplTest, EveryOperationUsesPerKeyNamespacesAndPreservesCallerOffse
     auto client = CreateKvClient(MakeFactory(state));
     auto config = MakeConfig({10});
     config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+    config.offsetAlignmentBytes = 0;
     config.transportConfigs.front().attrs["kv_ns_id"] = "6";
     ASSERT_TRUE(client->Init(config).ok());
     const std::vector<KVBuffer> entries{
