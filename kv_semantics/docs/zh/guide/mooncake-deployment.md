@@ -216,7 +216,7 @@ EOF
 | `transport.device_id` | 本地 ACL 逻辑卡号（如 AICPU 和 FAKE 均优先沿用调用线程已绑定的设备，未绑定时回退到该配置值）。多卡部署时，worker 应在完成本地 NPU 绑定后再初始化 Mooncake Client。 |
 | `transport.fake_backend.*` | 仅 `FAKE` Provider 使用（SDK 直接加载配置时须带 `transport.` 前缀）。`complete_immediately=false` 会在 `path` 下按 `asu-<gnsid>/<key-hash>.bin`（`<gnsid>` 为解析后 namespace 的 `XXH32` 十进制哈希值）实际读写文件，`latency_us` 为模拟延迟微秒数，`worker_threads` 为后台文件 I/O 线程数；设为 `true` 则跳过文件 I/O 且查询始终返回未命中。 |
 | `client.namespace_value_sizes` | 可选项，格式为 `namespace:bytes`（多项用逗号分隔），为需要自动分配接收缓冲区的单对象读取提供固定字节数。推理引擎常规 KV Cache 读写均已指定目标长度，无需配置此项。 |
-| `client.offset_alignment` | vLLM Ascend 和 SGLang 的 offset 对齐字节数，默认 `512`。设为 `0` 时原样使用调用方传入的 offset。`generic` 始终保留传入的 offset。 |
+| `client.offset_alignment` | 当 `inference.engine` 设为 `vllm_ascend` 或 `sglang` 时，此项指定 offset 的对齐字节数，默认 `512`，设为 `0` 时原样传递 offset。当 `inference.engine` 设为 `generic` 时，始终原样传递 offset。 |
 
 使用 **SGLang** 时，将 `$SDK_CONFIG` 中的 `inference.engine` 改为 `sglang`。部分 SGLang 版本在启动阶段会写入并读回一个 4096 字节的预热对象；若关闭了 Mooncake 内存池（如 `global_segment_size=0`），需同时补充租户默认 namespace 的对象长度（默认租户为 `default`，自定义租户请替换为 Mooncake 配置中的 `tenant_id`）：
 
