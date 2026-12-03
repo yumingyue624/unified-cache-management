@@ -1130,7 +1130,7 @@ TEST(KvClientImplTest, Config_LoadFromFileProvidesClientInitConfig)
         std::ofstream configFile{kConfigPath};
         ASSERT_TRUE(configFile.is_open());
         configFile << "client.client_id=file-init-test\n";
-        configFile << "client.offset_alignment_bytes=0\n";
+        configFile << "client.offset_alignment=0\n";
         configFile << "client.slice_layouts=cache:fixed:8448\n";
         configFile << "client.asu_shared_provider=1\n";
         configFile << "client.hash_table.type=RING_HASH\n";
