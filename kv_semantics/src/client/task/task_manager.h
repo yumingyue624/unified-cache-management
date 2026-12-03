@@ -96,11 +96,12 @@ private:
     using CursorUpdates = std::unordered_map<CursorKey, CursorUpdate, CursorKeyHash>;
 
     Status AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates, bool load);
-    static Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
-                                    CursorUpdate& update, bool load);
+    Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize, CursorUpdate& update,
+                             bool load) const;
     void PruneOffsets(Clock::time_point now);
 
-    std::unordered_map<std::uint32_t, NamespaceOffsetAlignment> offsetAlignments_;
+    int offsetAlignmentBytes_{kAlignmentBytes};
+    std::unordered_map<std::uint32_t, SliceLayout> sliceLayouts_;
     // These maps are only touched by the client worker after initialization.
     CursorMap readCursors_;
     CursorMap writeCursors_;

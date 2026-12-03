@@ -246,10 +246,10 @@ struct KeyResolutionConfig {
     InferenceEngine engine{InferenceEngine::GENERIC};
 };
 
-enum class OffsetAlignmentMode { ORDERED, FIXED_SLICE };
+enum class SliceLayoutMode { ORDERED, FIXED_SLICE };
 
-struct NamespaceOffsetAlignment {
-    OffsetAlignmentMode mode;
+struct SliceLayout {
+    SliceLayoutMode mode;
     // Final ASU object size in ORDERED mode, original slice size in FIXED_SLICE mode.
     std::size_t bytes;
 };
@@ -272,7 +272,8 @@ struct KvClientConfig {
     SharedProviderMode sharedProviderMode{SharedProviderMode::INDEPENDENT};
     std::unordered_map<std::string, std::string> attrs;
     std::unordered_map<std::string, std::size_t> namespaceValueSizes;
-    std::unordered_map<std::string, NamespaceOffsetAlignment> namespaceOffsetAlignments;
+    int offsetAlignmentBytes{kAlignmentBytes};  // Zero preserves the caller's offsets.
+    std::unordered_map<std::string, SliceLayout> sliceLayouts;
 };
 
 }  // namespace kv
