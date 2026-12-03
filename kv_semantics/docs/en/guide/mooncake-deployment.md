@@ -191,7 +191,6 @@ wait_timeout_ms=5000
 client.use_batch_io_for_single_key=true
 view.config_path=$RUN_DIR/kv_client_view.conf
 inference.engine=vllm_ascend
-# Set client.namespace_value_sizes before launching vLLM Ascend with offset alignment.
 
 transport.asu_ids=1
 asu_info.1=protocol=TCP,local.comm_id=127.0.0.1,port=19001
