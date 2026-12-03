@@ -23,7 +23,6 @@
  * */
 #pragma once
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -55,8 +54,6 @@ public:
     static void Finalize(const ClientTaskPtr& task);
 
 private:
-    using Clock = std::chrono::steady_clock;
-
     struct CursorKey {
         std::uint32_t gnsid;
         BinaryKey keyBytes;
@@ -76,11 +73,6 @@ private:
         std::uint64_t asuEnd{0};
     };
 
-    struct ActiveCursor {
-        OffsetCursor offset;
-        Clock::time_point updatedAt;
-    };
-
     struct MappedSlice {
         std::uint32_t rawOffset;
         std::uint32_t length;
@@ -93,14 +85,13 @@ private:
         bool complete{false};
     };
 
-    using CursorMap = std::unordered_map<CursorKey, ActiveCursor, CursorKeyHash>;
+    using CursorMap = std::unordered_map<CursorKey, OffsetCursor, CursorKeyHash>;
     using CursorUpdates = std::unordered_map<CursorKey, CursorUpdate, CursorKeyHash>;
 
     Status AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates, bool load);
     Status AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entries) const;
     Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize, CursorUpdate& update,
                              bool load) const;
-    void PruneOffsets(Clock::time_point now);
 
     int offsetAlignmentBytes_{kAlignmentBytes};
     InferenceEngine engine_{InferenceEngine::GENERIC};
@@ -109,7 +100,6 @@ private:
     // These maps are only touched by the client worker after initialization.
     CursorMap readCursors_;
     CursorMap writeCursors_;
-    Clock::time_point nextOffsetPrune_{};
 
     static Status BuildTransportTasks(const ClientTaskPtr& task);
     static Status DispatchTask(const ClientTaskPtr& task, std::size_t& dispatched);
