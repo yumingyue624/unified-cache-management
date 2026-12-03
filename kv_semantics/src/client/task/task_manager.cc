@@ -153,26 +153,15 @@ std::size_t ClientTaskManager::CursorKeyHash::operator()(const CursorKey& key) c
     return hash ^ (key.gnsid + 0x9e3779b9U + (hash << 6) + (hash >> 2));
 }
 
-Status ClientTaskManager::ConfigureOffsets(const KvClientConfig& config)
+Status ClientTaskManager::ConfigureOffsets(
+    const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes)
 {
     if (config.offsetAlignmentBytes < 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "offset alignment cannot be negative");
     }
-    decltype(sliceLayouts_) layouts;
-    for (const auto& [name, layout] : config.sliceLayouts) {
-        const bool ordered = layout.mode == SliceLayoutMode::ORDERED;
-        const bool fixed = layout.mode == SliceLayoutMode::FIXED_SLICE;
-        if (name.empty() || layout.bytes == 0 || (!ordered && !fixed) ||
-            layout.bytes > (ordered ? kMaxIoOffset + kMaxIoLength : kMaxIoLength)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid slice layout: " + name);
-        }
-        if (!layouts.emplace(HashNamespace(name), layout).second) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "slice layout namespace hash collision: " + name);
-        }
-    }
     offsetAlignmentBytes_ = config.offsetAlignmentBytes;
-    sliceLayouts_ = std::move(layouts);
+    engine_ = config.keyResolution.engine;
+    valueSizes_ = &valueSizes;
     return Status::OK();
 }
 
@@ -232,13 +221,31 @@ Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t
     return Status::OK();
 }
 
+Status ClientTaskManager::AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entries) const
+{
+    // SGLang sends equal-length slices for each object, so the slice length is the raw stride.
+    for (auto& entry : entries) {
+        const auto length = entry.buffer.region.size;
+        if (length == 0 || length > kMaxIoLength || entry.offset % length != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid fixed slice range");
+        }
+        const auto asuOffset = entry.offset / length * AlignOffset(length, offsetAlignmentBytes_);
+        if (asuOffset > kMaxIoOffset) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "aligned offset exceeds offset limit");
+        }
+        entry.offset = static_cast<std::uint32_t>(asuOffset);
+    }
+    return Status::OK();
+}
+
 Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates,
                                        bool load)
 {
-    if (offsetAlignmentBytes_ <= 1 || sliceLayouts_.empty() || task.entries.empty()) {
-        return Status::OK();
-    }
-    PruneOffsets(Clock::now());
+    if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
+    if (engine_ == InferenceEngine::SGLANG) { return AlignFixedOffsets(task.entries); }
+    if (engine_ != InferenceEngine::VLLM_ASCEND) { return Status::OK(); }
+    if (!readCursors_.empty() || !writeCursors_.empty()) { PruneOffsets(Clock::now()); }
     const auto& entries = task.entries;
     for (std::size_t first = 0; first < entries.size();) {
         const CursorKey key{entries[first].key.gnsid, entries[first].key.keyBytes};
@@ -247,41 +254,27 @@ Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, Cur
                entries[last].key.keyBytes == key.keyBytes) {
             ++last;
         }
-        const auto policy = sliceLayouts_.find(key.gnsid);
-        if (policy == sliceLayouts_.end()) {
-            first = last;
-            continue;
+        const auto size = valueSizes_->find(key.gnsid);
+        if (size == valueSizes_->end() || size->second == 0 ||
+            size->second > kMaxIoOffset + kMaxIoLength) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "ordered offset alignment requires a valid namespace value size: gnsid=" +
+                    std::to_string(key.gnsid));
         }
-
-        const auto& layout = policy->second;
-        if (layout.mode == SliceLayoutMode::FIXED_SLICE) {
-            const auto stride = AlignOffset(layout.bytes, offsetAlignmentBytes_);
-            for (auto index = first; index < last; ++index) {
-                auto& entry = task.entries[index];
-                const auto asuOffset = entry.offset / layout.bytes * stride;
-                if (entry.buffer.region.size != layout.bytes || entry.offset % layout.bytes != 0 ||
-                    asuOffset > kMaxIoOffset) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "slice does not match fixed namespace alignment");
-                }
-                entry.offset = static_cast<std::uint32_t>(asuOffset);
+        auto [it, inserted] = updates.try_emplace(key);
+        auto& update = it->second;
+        if (inserted && entries[first].offset != 0) {
+            const auto active = cursors.find(key);
+            if (active != cursors.end()) { update.offset = active->second.offset; }
+        }
+        for (auto index = first; index < last; ++index) {
+            auto& entry = task.entries[index];
+            if (entry.buffer.region.size == 0 || entry.buffer.region.size > kMaxIoLength) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid ordered slice length");
             }
-        } else {
-            auto [it, inserted] = updates.try_emplace(key);
-            auto& update = it->second;
-            if (inserted && entries[first].offset != 0) {
-                const auto active = cursors.find(key);
-                if (active != cursors.end()) { update.offset = active->second.offset; }
-            }
-            for (auto index = first; index < last; ++index) {
-                auto& entry = task.entries[index];
-                if (entry.buffer.region.size == 0 || entry.buffer.region.size > kMaxIoLength) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "invalid ordered slice length");
-                }
-                auto status = AlignOrderedSlice(entry, layout.bytes, update, load);
-                if (!status.ok()) { return status; }
-            }
+            auto status = AlignOrderedSlice(entry, size->second, update, load);
+            if (!status.ok()) { return status; }
         }
         first = last;
     }

@@ -195,32 +195,6 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid offset alignment in bytes: " + value);
             }
-        } else if (key == "client.slice_layouts") {
-            for (const auto& entry : SplitConfigValue(value, ',')) {
-                const auto sizePos = entry.rfind(':');
-                const auto modePos = sizePos == std::string::npos || sizePos == 0
-                                         ? std::string::npos
-                                         : entry.rfind(':', sizePos - 1);
-                const auto namespaceName = TrimConfigValue(entry.substr(0, modePos));
-                std::size_t bytes;
-                if (modePos == std::string::npos || namespaceName.empty() ||
-                    !ParseValueSize(TrimConfigValue(entry.substr(sizePos + 1)), bytes)) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "invalid slice layout: " + entry);
-                }
-                const auto modeName =
-                    TrimConfigValue(entry.substr(modePos + 1, sizePos - modePos - 1));
-                if (modeName != "ordered" && modeName != "fixed") {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "invalid slice layout mode: " + modeName);
-                }
-                const auto mode =
-                    modeName == "ordered" ? SliceLayoutMode::ORDERED : SliceLayoutMode::FIXED_SLICE;
-                if (!config.sliceLayouts.emplace(namespaceName, SliceLayout{mode, bytes}).second) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "duplicate slice layout for namespace: " + namespaceName);
-                }
-            }
         } else if (key == "inference.engine") {
             if (value == "vllm_ascend") {
                 config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;

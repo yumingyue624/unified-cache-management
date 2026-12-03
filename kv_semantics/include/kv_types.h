@@ -246,14 +246,6 @@ struct KeyResolutionConfig {
     InferenceEngine engine{InferenceEngine::GENERIC};
 };
 
-enum class SliceLayoutMode { ORDERED, FIXED_SLICE };
-
-struct SliceLayout {
-    SliceLayoutMode mode;
-    // Final ASU object size in ORDERED mode, original slice size in FIXED_SLICE mode.
-    std::size_t bytes;
-};
-
 struct KvClientConfig {
     // Loads client configuration from a key-value file without initializing a client.
     static Status LoadFromFile(const std::string& configPath, KvClientConfig& config);
@@ -273,7 +265,6 @@ struct KvClientConfig {
     std::unordered_map<std::string, std::string> attrs;
     std::unordered_map<std::string, std::size_t> namespaceValueSizes;
     int offsetAlignmentBytes{kAlignmentBytes};  // Zero preserves the caller's offsets.
-    std::unordered_map<std::string, SliceLayout> sliceLayouts;
 };
 
 }  // namespace kv

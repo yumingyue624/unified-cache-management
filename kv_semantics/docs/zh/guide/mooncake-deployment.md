@@ -191,6 +191,7 @@ wait_timeout_ms=5000
 client.use_batch_io_for_single_key=true
 view.config_path=$RUN_DIR/kv_client_view.conf
 inference.engine=vllm_ascend
+# 启用 offset 对齐时，启动 vLLM Ascend 前请填写 client.namespace_value_sizes。
 
 transport.asu_ids=1
 asu_info.1=protocol=TCP,local.comm_id=127.0.0.1,port=19001
@@ -215,11 +216,10 @@ EOF
 | `view.config_path`、`transport.asu_ids`、`asu_info.<id>` | 配置 ASU 节点列表与通信端点，客户端与视图文件中的节点 ID 须一致。FAKE 示例中使用 ID `1` 和占位 TCP 端点构造视图；Mooncake 自身的传输协议仍由原 Mooncake 配置决定。 |
 | `transport.device_id` | 本地 ACL 逻辑卡号（如 AICPU 和 FAKE 均优先沿用调用线程已绑定的设备，未绑定时回退到该配置值）。多卡部署时，worker 应在完成本地 NPU 绑定后再初始化 Mooncake Client。 |
 | `transport.fake_backend.*` | 仅 `FAKE` Provider 使用（SDK 直接加载配置时须带 `transport.` 前缀）。`complete_immediately=false` 会在 `path` 下按 `asu-<gnsid>/<key-hash>.bin`（`<gnsid>` 为解析后 namespace 的 `XXH32` 十进制哈希值）实际读写文件，`latency_us` 为模拟延迟微秒数，`worker_threads` 为后台文件 I/O 线程数；设为 `true` 则跳过文件 I/O 且查询始终返回未命中。 |
-| `client.namespace_value_sizes` | 可选项，格式为 `namespace:bytes`（多项用逗号分隔），为需要自动分配接收缓冲区的单对象读取提供固定字节数。推理引擎常规 KV Cache 读写均已指定目标长度，无需配置此项。 |
-| `client.offset_alignment` | 已配置 slice 布局的 offset 对齐字节数，默认 `512`。设为 `0` 时原样使用调用方传入的 offset。 |
-| `client.slice_layouts` | 可选项，指定最终 namespace 对应的 slice 布局。不等长且按序提交的 slice 使用 `namespace:ordered:object_bytes`，等长且可能乱序提交的 slice 使用 `namespace:fixed:slice_bytes`。多项用逗号分隔，未配置布局的 namespace 原样使用传入的 offset。 |
+| `client.namespace_value_sizes` | 最终 namespace 对应的对象大小，格式为 `namespace:bytes`，多项用逗号分隔。vLLM Ascend 启用 offset 对齐时需配置此项，自动分配接收缓冲区的读取也从这里取大小。 |
+| `client.offset_alignment` | vLLM Ascend 和 SGLang 的 offset 对齐字节数，默认 `512`。设为 `0` 时原样使用调用方传入的 offset。`generic` 始终保留传入的 offset。 |
 
-`ordered` 的对象大小包括 slice 之间的对齐空隙，最后一片按原始长度结束。读写应使用相同的 slice 边界，每个序列从 offset 0 开始。未完成的游标空闲五分钟后，会在客户端后续处理数据请求时被回收。`fixed` 配置原始 slice 长度。两种模式都保留原始 buffer 地址和 I/O 长度。
+vLLM Ascend 从 offset 0 开始依次处理每个对象的 slice。配置的对象大小包括片间对齐空隙，末片之后无需补齐。读写应使用相同的 slice 边界。未完成的游标空闲五分钟后，会在客户端后续处理 vLLM Ascend 数据请求时被回收。SGLang 同一对象内的 slice 等长，KVClient 用请求中的 slice 长度直接换算 offset，支持乱序到达。两种引擎都保留原始 buffer 地址和 I/O 长度。
 
 使用 **SGLang** 时，将 `$SDK_CONFIG` 中的 `inference.engine` 改为 `sglang`。部分 SGLang 版本在启动阶段会写入并读回一个 4096 字节的预热对象；若关闭了 Mooncake 内存池（如 `global_segment_size=0`），需同时补充租户默认 namespace 的对象长度（默认租户为 `default`，自定义租户请替换为 Mooncake 配置中的 `tenant_id`）：
 
