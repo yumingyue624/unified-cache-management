@@ -37,8 +37,6 @@ namespace kv {
 
 namespace {
 
-constexpr auto kOffsetCursorIdleTime = std::chrono::minutes(5);
-constexpr auto kOffsetPruneInterval = std::chrono::minutes(1);
 constexpr std::uint64_t kMaxIoOffset = std::numeric_limits<std::uint32_t>::max();
 constexpr std::uint64_t kMaxIoLength = 0xffffff;
 
@@ -169,22 +167,6 @@ void ClientTaskManager::ResetOffsets()
 {
     readCursors_.clear();
     writeCursors_.clear();
-    nextOffsetPrune_ = {};
-}
-
-void ClientTaskManager::PruneOffsets(Clock::time_point now)
-{
-    if (now < nextOffsetPrune_) { return; }
-    nextOffsetPrune_ = now + kOffsetPruneInterval;
-    for (auto* cursors : {&readCursors_, &writeCursors_}) {
-        for (auto it = cursors->begin(); it != cursors->end();) {
-            if (now - it->second.updatedAt >= kOffsetCursorIdleTime) {
-                it = cursors->erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
 }
 
 Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
@@ -245,7 +227,6 @@ Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, Cur
     if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
     if (engine_ == InferenceEngine::SGLANG) { return AlignFixedOffsets(task.entries); }
     if (engine_ != InferenceEngine::VLLM_ASCEND) { return Status::OK(); }
-    if (!readCursors_.empty() || !writeCursors_.empty()) { PruneOffsets(Clock::now()); }
     const auto& entries = task.entries;
     for (std::size_t first = 0; first < entries.size();) {
         const CursorKey key{entries[first].key.gnsid, entries[first].key.keyBytes};
@@ -266,7 +247,7 @@ Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, Cur
         auto& update = it->second;
         if (inserted && entries[first].offset != 0) {
             const auto active = cursors.find(key);
-            if (active != cursors.end()) { update.offset = active->second.offset; }
+            if (active != cursors.end()) { update.offset = active->second; }
         }
         for (auto index = first; index < last; ++index) {
             auto& entry = task.entries[index];
@@ -307,12 +288,11 @@ Status ClientTaskManager::Process(const ClientTaskPtr& task)
                 updates.erase(CursorKey{key.gnsid, key.keyBytes});
             }
         }
-        const auto now = Clock::now();
         for (const auto& [key, update] : updates) {
             if (update.complete) {
                 cursors.erase(key);
             } else {
-                cursors.insert_or_assign(key, ActiveCursor{update.offset, now});
+                cursors.insert_or_assign(key, update.offset);
             }
         }
     }
