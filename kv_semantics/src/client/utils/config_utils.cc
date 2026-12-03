@@ -187,7 +187,7 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                                          "duplicate namespace: " + namespaceName);
                 }
             }
-        } else if (key == "client.offset_alignment_bytes") {
+        } else if (key == "client.offset_alignment") {
             const auto end = value.data() + value.size();
             const auto [rest, error] =
                 std::from_chars(value.data(), end, config.offsetAlignmentBytes);
