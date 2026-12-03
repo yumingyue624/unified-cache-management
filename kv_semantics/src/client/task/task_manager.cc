@@ -42,9 +42,9 @@ constexpr auto kOffsetPruneInterval = std::chrono::minutes(1);
 constexpr std::uint64_t kMaxIoOffset = std::numeric_limits<std::uint32_t>::max();
 constexpr std::uint64_t kMaxIoLength = 0xffffff;
 
-std::uint64_t AlignOffset(std::uint64_t offset)
+std::uint64_t AlignOffset(std::uint64_t offset, std::uint64_t alignment)
 {
-    return (offset + kAlignmentBytes - 1) / kAlignmentBytes * kAlignmentBytes;
+    return (offset + alignment - 1) / alignment * alignment;
 }
 
 const char* AsuOpTypeName(AsuOpType opType)
@@ -155,21 +155,24 @@ std::size_t ClientTaskManager::CursorKeyHash::operator()(const CursorKey& key) c
 
 Status ClientTaskManager::ConfigureOffsets(const KvClientConfig& config)
 {
-    decltype(offsetAlignments_) alignments;
-    for (const auto& [name, layout] : config.namespaceOffsetAlignments) {
-        const bool ordered = layout.mode == OffsetAlignmentMode::ORDERED;
-        const bool fixed = layout.mode == OffsetAlignmentMode::FIXED_SLICE;
+    if (config.offsetAlignmentBytes < 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset alignment cannot be negative");
+    }
+    decltype(sliceLayouts_) layouts;
+    for (const auto& [name, layout] : config.sliceLayouts) {
+        const bool ordered = layout.mode == SliceLayoutMode::ORDERED;
+        const bool fixed = layout.mode == SliceLayoutMode::FIXED_SLICE;
         if (name.empty() || layout.bytes == 0 || (!ordered && !fixed) ||
             layout.bytes > (ordered ? kMaxIoOffset + kMaxIoLength : kMaxIoLength)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid namespace offset alignment: " + name);
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid slice layout: " + name);
         }
-        if (!alignments.emplace(HashNamespace(name), layout).second) {
+        if (!layouts.emplace(HashNamespace(name), layout).second) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "offset alignment namespace hash collision: " + name);
+                                 "slice layout namespace hash collision: " + name);
         }
     }
-    offsetAlignments_ = std::move(alignments);
+    offsetAlignmentBytes_ = config.offsetAlignmentBytes;
+    sliceLayouts_ = std::move(layouts);
     return Status::OK();
 }
 
@@ -196,7 +199,7 @@ void ClientTaskManager::PruneOffsets(Clock::time_point now)
 }
 
 Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
-                                            CursorUpdate& update, bool load)
+                                            CursorUpdate& update, bool load) const
 {
     const auto rawOffset = entry.offset;
     const auto length = entry.buffer.region.size;
@@ -214,7 +217,7 @@ Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t
         return Status::Error(StatusCode::INVALID_ARGUMENT, "non-consecutive ordered slice offset");
     }
 
-    const auto asuOffset = AlignOffset(cursor.asuEnd);
+    const auto asuOffset = AlignOffset(cursor.asuEnd, offsetAlignmentBytes_);
     if (asuOffset > kMaxIoOffset || asuOffset + length > objectSize) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "aligned slice exceeds object size or offset limit");
@@ -232,7 +235,9 @@ Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t
 Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates,
                                        bool load)
 {
-    if (offsetAlignments_.empty() || task.entries.empty()) { return Status::OK(); }
+    if (offsetAlignmentBytes_ <= 1 || sliceLayouts_.empty() || task.entries.empty()) {
+        return Status::OK();
+    }
     PruneOffsets(Clock::now());
     const auto& entries = task.entries;
     for (std::size_t first = 0; first < entries.size();) {
@@ -242,15 +247,15 @@ Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, Cur
                entries[last].key.keyBytes == key.keyBytes) {
             ++last;
         }
-        const auto policy = offsetAlignments_.find(key.gnsid);
-        if (policy == offsetAlignments_.end()) {
+        const auto policy = sliceLayouts_.find(key.gnsid);
+        if (policy == sliceLayouts_.end()) {
             first = last;
             continue;
         }
 
         const auto& layout = policy->second;
-        if (layout.mode == OffsetAlignmentMode::FIXED_SLICE) {
-            const auto stride = AlignOffset(layout.bytes);
+        if (layout.mode == SliceLayoutMode::FIXED_SLICE) {
+            const auto stride = AlignOffset(layout.bytes, offsetAlignmentBytes_);
             for (auto index = first; index < last; ++index) {
                 auto& entry = task.entries[index];
                 const auto asuOffset = entry.offset / layout.bytes * stride;

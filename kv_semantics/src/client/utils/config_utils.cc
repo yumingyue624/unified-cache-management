@@ -187,7 +187,15 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                                          "duplicate namespace: " + namespaceName);
                 }
             }
-        } else if (key == "client.namespace_offset_alignments") {
+        } else if (key == "client.offset_alignment_bytes") {
+            const auto end = value.data() + value.size();
+            const auto [rest, error] =
+                std::from_chars(value.data(), end, config.offsetAlignmentBytes);
+            if (error != std::errc{} || rest != end || config.offsetAlignmentBytes < 0) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "invalid offset alignment in bytes: " + value);
+            }
+        } else if (key == "client.slice_layouts") {
             for (const auto& entry : SplitConfigValue(value, ',')) {
                 const auto sizePos = entry.rfind(':');
                 const auto modePos = sizePos == std::string::npos || sizePos == 0
@@ -198,21 +206,19 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 if (modePos == std::string::npos || namespaceName.empty() ||
                     !ParseValueSize(TrimConfigValue(entry.substr(sizePos + 1)), bytes)) {
                     return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "invalid namespace offset alignment: " + entry);
+                                         "invalid slice layout: " + entry);
                 }
                 const auto modeName =
                     TrimConfigValue(entry.substr(modePos + 1, sizePos - modePos - 1));
                 if (modeName != "ordered" && modeName != "fixed") {
                     return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "invalid namespace alignment mode: " + modeName);
+                                         "invalid slice layout mode: " + modeName);
                 }
-                const auto mode = modeName == "ordered" ? OffsetAlignmentMode::ORDERED
-                                                        : OffsetAlignmentMode::FIXED_SLICE;
-                if (!config.namespaceOffsetAlignments
-                         .emplace(namespaceName, NamespaceOffsetAlignment{mode, bytes})
-                         .second) {
+                const auto mode =
+                    modeName == "ordered" ? SliceLayoutMode::ORDERED : SliceLayoutMode::FIXED_SLICE;
+                if (!config.sliceLayouts.emplace(namespaceName, SliceLayout{mode, bytes}).second) {
                     return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "duplicate namespace offset alignment: " + namespaceName);
+                                         "duplicate slice layout for namespace: " + namespaceName);
                 }
             }
         } else if (key == "inference.engine") {
