@@ -219,8 +219,6 @@ EOF
 | `client.namespace_value_sizes` | 可选项，格式为 `namespace:bytes`（多项用逗号分隔），为需要自动分配接收缓冲区的单对象读取提供固定字节数。推理引擎常规 KV Cache 读写均已指定目标长度，无需配置此项。 |
 | `client.offset_alignment` | vLLM Ascend 和 SGLang 的 offset 对齐字节数，默认 `512`。设为 `0` 时原样使用调用方传入的 offset。`generic` 始终保留传入的 offset。 |
 
-vLLM Ascend 从 offset 0 开始依次处理每个对象的 slice。配置的对象大小包括片间对齐空隙，末片之后无需补齐。读写应使用相同的 slice 边界。未完成的游标空闲五分钟后，会在客户端后续处理 vLLM Ascend 数据请求时被回收。SGLang 同一对象内的 slice 等长，KVClient 用请求中的 slice 长度直接换算 offset，支持乱序到达。两种引擎都保留原始 buffer 地址和 I/O 长度。
-
 使用 **SGLang** 时，将 `$SDK_CONFIG` 中的 `inference.engine` 改为 `sglang`。部分 SGLang 版本在启动阶段会写入并读回一个 4096 字节的预热对象；若关闭了 Mooncake 内存池（如 `global_segment_size=0`），需同时补充租户默认 namespace 的对象长度（默认租户为 `default`，自定义租户请替换为 Mooncake 配置中的 `tenant_id`）：
 
 ```ini

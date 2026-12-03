@@ -219,8 +219,6 @@ EOF
 | `client.namespace_value_sizes` | Optional fixed object byte sizes (`namespace:bytes`, comma-separated) for single-object reads that automatically allocate destination buffers. Standard inference engine KV cache transfers supply target lengths and do not need this setting. |
 | `client.offset_alignment` | Offset alignment in bytes for vLLM Ascend and SGLang. Defaults to `512`. Set to `0` to preserve the supplied offsets. The `generic` engine always preserves the supplied offsets. |
 
-vLLM Ascend processes each object's slices in offset order starting at zero. Set each final namespace's object size to include alignment gaps between slices, ending at the last slice's original end. Reads and writes must use the same slice boundaries. Incomplete cursors are reclaimed after five minutes of inactivity when the client next processes vLLM Ascend data requests. SGLang uses the supplied length of each equal-sized slice to compute its offset directly, including for out-of-order requests. Both engines preserve buffer addresses and I/O lengths.
-
 For **SGLang**, change `inference.engine` to `sglang` in `$SDK_CONFIG`. Some SGLang versions write and read back a 4096-byte warmup object during startup; if the Mooncake memory pool is disabled (for example, `global_segment_size=0`), also configure the fixed size for the tenant's default namespace (`default` for the default tenant, or substitute `tenant_id` from the Mooncake configuration):
 
 ```ini
