@@ -281,8 +281,9 @@ are passed through unchanged; layer-slot configuration is no longer used.
 
 Normalized keys carry a per-item global namespace ID (GNSID) as internal
 metadata; public `CacheKey` and `KVBuffer` types remain independent of this
-representation. The protocol-local namespace ID is configured through
-`transport.kv_ns_id`.
+representation. After routing keys to ASUs, the client groups each ASU's
+requests by GNSID and encodes that GNSID in every protocol request for the
+group.
 
 When `view.config_path` is set, the loaded view is the ASU membership used by
 `KvClient`. Every ASU id in that view must have a matching `transport.asu_ids`
@@ -298,7 +299,6 @@ mean a consumer exists. The following fields have explicit consumers.
 
 | Field | Actual meaning |
 | --- | --- |
-| `transport.kv_ns_id` | KV namespace encoded in SQEs; does not select a separate Client Router. |
 | `transport.dtype` | Store SQE data-type field (3 bits); must match the server protocol. |
 | `transport.dspec` | Store SQE data-specification field (5 bits); must match the server protocol. |
 | `transport.lr` | SQE LR flag for Load/Store, passed through without a Client-level policy. |
