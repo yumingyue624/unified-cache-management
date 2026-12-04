@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KV Cache Namespace and Value Size Calculator</title>
+    <link rel="stylesheet" href="styles.css">
+    <script type="module" src="asu_kv_cache_calculator.js"></script>
+    <style>
+        #calculation-results .formula-header { font-size: 1rem; }
+        .size-result table { width: 100%; text-align: left; border-collapse: collapse; }
+        .size-result th, .size-result td { padding: 0.5rem; border-bottom: 1px solid var(--border-color); }
+        .size-result th[scope="row"] { overflow-wrap: anywhere; }
+        .size-result strong { color: var(--accent-primary); font-size: 1.15rem; white-space: nowrap; }
+        .size-result .size-mib { white-space: nowrap; }
+        .size-result p { margin-top: 0.5rem; }
+        .form-input[aria-invalid="true"] { border-color: var(--accent-error); }
+        .form-input[aria-invalid="true"]:focus { box-shadow: 0 0 0 1px var(--accent-error); }
+        .form-input[aria-invalid="true"] + .input-hint { display: none; }
+        .input-error { color: var(--accent-error); }
+        .input-error:empty { margin: 0; }
+    </style>
+</head>
+<body>
+    <main class="container">
+        <div class="main-content">
+            <section class="card">
+                <h2 class="section-title"><span aria-hidden="true">⚙️</span> Configuration</h2>
+                <form id="configuration" novalidate>
+                    <div class="form-group">
+                        <label class="form-label" for="model">Select Model</label>
+                        <select class="form-select" id="model" name="model">
+                            <option value="glm-5.2">GLM-5.2</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="engine">Deployment Method</label>
+                        <select class="form-select" id="engine" name="engine">
+                            <option value="ascend">vLLM-Ascend</option>
+                            <option value="sglang">SGLang</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="namespace">Base Namespace</label>
+                        <input class="form-input" id="namespace" name="namespace" placeholder="e.g. tenant-a"
+                            aria-describedby="namespace-error" required>
+                        <p class="input-error text-sm mt-1" id="namespace-error" aria-live="polite"></p>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="pp">Pipeline Parallelism (PP)</label>
+                        <input class="form-input" type="number" id="pp" name="pp" value="1" min="1" max="78"
+                            aria-describedby="pp-error" required>
+                        <p class="input-error text-sm mt-1" id="pp-error" aria-live="polite"></p>
+                    </div>
+                    <fieldset class="form-group hidden" id="partitions" style="border: 0; min-width: 0;">
+                        <legend class="form-label">Layers per PP Stage</legend>
+                        <div id="stage-inputs" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem;"></div>
+                        <p class="input-error text-sm mt-1" id="stage-layers-error" aria-live="polite"></p>
+                    </fieldset>
+                    <div id="ascend-fields" class="config-tab-content active">
+                        <div class="form-group">
+                            <label class="form-label" for="block-size">Block / Page Size (tokens)</label>
+                            <input class="form-input" type="number" id="block-size" name="blockSize" value="128"
+                                min="128" step="128" aria-describedby="block-size-help block-size-error" required>
+                            <div class="input-hint text-sm text-secondary mt-1" id="block-size-help">Use a multiple of 128.</div>
+                            <p class="input-error text-sm mt-1" id="block-size-error" aria-live="polite"></p>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="main-dtype">Main KV Dtype</label>
+                            <select class="form-select" id="main-dtype" name="mainDtype">
+                                <option value="int8">INT8 (SFA C8)</option>
+                                <option value="fp8">FP8 (SFA C8)</option>
+                                <option value="bf16">BF16</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="indexer-dtype">Indexer Dtype</label>
+                            <select class="form-select" id="indexer-dtype" name="indexerDtype">
+                                <option value="int8">INT8</option>
+                                <option value="fp8">FP8</option>
+                                <option value="bf16">BF16</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="sglang-fields" class="config-tab-content">
+                        <div class="form-group">
+                            <label class="form-label" for="page-size">Block / Page Size (tokens)</label>
+                            <input class="form-input" type="number" id="page-size" name="pageSize" value="64"
+                                min="64" max="64" aria-describedby="page-size-help page-size-error" required>
+                            <div class="input-hint text-sm text-secondary mt-1" id="page-size-help">Supported page size: 64 tokens.</div>
+                            <p class="input-error text-sm mt-1" id="page-size-error" aria-live="polite"></p>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="kv-dtype">Main KV Dtype</label>
+                            <select class="form-select" id="kv-dtype" name="kvDtype">
+                                <option value="fp8">FP8 E4M3</option>
+                                <option value="bf16">BF16</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="dsa-backend">DSA Backend</label>
+                            <select class="form-select" id="dsa-backend" name="backend">
+                                <option value="flashmla_kv">FlashMLA KV</option>
+                                <option value="trtllm">TRTLLM</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="btn-group">
+                        <button class="btn btn-primary" type="submit" id="calculate">🧮 Calculate KV Cache</button>
+                    </div>
+                </form>
+            </section>
+            <section class="card" aria-labelledby="results-heading">
+                <h2 id="results-heading" class="section-title"><span aria-hidden="true">📊</span> Results</h2>
+                <div id="results" aria-live="polite">
+                    <div class="text-center" id="empty-results" style="padding: 3rem 0;">
+                        <div aria-hidden="true" style="font-size: 4rem; margin-bottom: 1rem;">📊</div>
+                        <div class="subtitle">Configure your model and click calculate to see results.</div>
+                    </div>
+                    <p id="calculation-error" class="formula-card hidden" style="border-color: var(--accent-error);"></p>
+                    <div id="calculation-results" class="hidden">
+                        <section class="formula-card size-result">
+                            <h3 class="formula-header">📦 Block Data Size</h3>
+                            <div class="formula-content" style="overflow-x: auto;">
+                                <table>
+                                    <thead><tr><th scope="col">Namespace</th><th scope="col">Value Size</th></tr></thead>
+                                    <tbody id="block-sizes"></tbody>
+                                </table>
+                                <p>Value Size is the size of one object in the corresponding namespace.</p>
+                            </div>
+                        </section>
+                        <section class="formula-card">
+                            <h3 class="formula-header">⚙️ Model Configuration</h3>
+                            <dl class="formula-content" id="model-configuration"></dl>
+                        </section>
+                    </div>
+                </div>
+            </section>
+        </div>
+        <section class="card" style="margin-top: 1rem;">
+            <h2 class="section-title"><span aria-hidden="true">📚</span> Current Model Formula Reference</h2>
+            <div class="formula-card">
+                <h3 class="formula-header" id="formula-title"></h3>
+                <div class="formula-content">
+                    <p id="formula-layout"></p>
+                    <p class="formula-breakdown">Each slice starts at a 512 B-aligned offset and keeps its original length. Value Size is the final slice's start offset plus its original length, with no padding after it.</p>
+                </div>
+            </div>
+        </section>
+    </main>
+</body>
+</html>
