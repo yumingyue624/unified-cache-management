@@ -226,6 +226,8 @@ EOF
 | `client.namespace_value_sizes` | Optional fixed object byte sizes (`namespace:bytes`, comma-separated) for single-object reads that automatically allocate destination buffers. Standard inference engine KV cache transfers supply target lengths and do not need this setting. |
 | `client.offset_alignment` | When `inference.engine` is set to `vllm_ascend` or `sglang`, this setting specifies offset alignment in bytes. It defaults to `512`. Set it to `0` to preserve the supplied offsets. When `inference.engine` is set to `generic`, the supplied offsets are always preserved. |
 
+See [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) for model examples. Run `"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"` with the client configuration to check namespace capacities. Avoid reading old data with a new layout or alignment.
+
 For **SGLang**, change `inference.engine` to `sglang` in `$SDK_CONFIG`. Some SGLang versions write and read back a 4096-byte warmup object during startup; if the Mooncake memory pool is disabled (for example, `global_segment_size=0`), also configure the fixed size for the tenant's default namespace (`default` for the default tenant, or substitute `tenant_id` from the Mooncake configuration):
 
 ```ini

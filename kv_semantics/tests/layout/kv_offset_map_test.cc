@@ -161,7 +161,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
     std::vector<NamespaceOffsetMap> ordered;
 
-    // BF16 main KV uses two separate slices per layer (k_nope=131,072 + k_pe=16,384).
+    // BF16 main KV with explicit int8 indexer: two main slices (131,072 + 16,384) + int8 indexer.
     auto bf16Cfg = MakeGlm52VllmConfig(true);
     bf16Cfg.kvDtype = "bf16";
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, bf16Cfg, kAlignmentBytes,
@@ -173,6 +173,18 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     EXPECT_EQ(ordered[0].offsetMap.at(131072U).expectedLength, 16384U);
     EXPECT_EQ(ordered[0].offsetMap.at(147456U).expectedLength, 16384U);
     EXPECT_EQ(ordered[0].offsetMap.at(163840U).expectedLength, 256U);
+
+    // BF16 main KV with omitted indexer_dtype defaults to BF16 indexer (32,768 B, no scale),
+    // matching vllm-ascend v0.30.0 unquantized GLM-5.2/5.3 default.
+    auto bf16DefaultIdx = bf16Cfg;
+    bf16DefaultIdx.indexerDtype.clear();
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, bf16DefaultIdx, kAlignmentBytes,
+                                    mapsByGnsid, &ordered)
+                    .ok());
+    EXPECT_EQ(ordered[0].offsetMap.size(), 177U);  // 78*2 + 21*1
+    EXPECT_EQ(ordered[0].offsetMap.at(147456U).expectedLength, 32768U);
+    EXPECT_EQ(ordered[0].valueSizeBytes, 12189696U);
+    EXPECT_TRUE(ordered[0].isIdentity);
 
     // Production int8 alias + fp8 indexer (4 B/tok FP32 scale -> 512 B/slice, all 512B-aligned).
     auto int8Fp8Cfg = MakeGlm52VllmConfig(true);

@@ -270,7 +270,7 @@ Status ComputeVllmDsaMainKvLayout(const ModelGeometrySpec& spec, const std::stri
                          "unsupported vllm_ascend DSA model.kv_dtype: " + kvDtype);
 }
 
-Status ComputeVllmDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
+Status ComputeVllmDsaIndexerBytesPerToken(const ModelGeometrySpec& spec, const std::string& kvDtype,
                                           const std::string& indexerDtype,
                                           std::uint64_t& outKBytes,
                                           std::uint64_t& outScaleBytes)
@@ -279,7 +279,15 @@ Status ComputeVllmDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "DSA model spec requires index_head_dim > 0");
     }
-    const std::string dtype = indexerDtype.empty() ? "int8" : ToLowerAscii(indexerDtype);
+    // When model.indexer_dtype is omitted, follow unquantized BF16/FP16 main KV (matching
+    // vllm-ascend v0.30.0 default BF16 indexer on unquantized GLM-5.2/5.3) and default to int8
+    // for quantized main KV (c8/int8/fp8/turboquant_4bit_nc).
+    const std::string normalizedKv = ToLowerAscii(kvDtype);
+    const bool unquantizedMain = (normalizedKv == "bf16" || normalizedKv == "bfloat16" ||
+                                  normalizedKv == "fp16" || normalizedKv == "float16");
+    const std::string dtype =
+        indexerDtype.empty() ? (unquantizedMain ? normalizedKv : "int8")
+                             : ToLowerAscii(indexerDtype);
     if (dtype == "int8") {
         outKBytes = static_cast<std::uint64_t>(spec.indexHeadDim);  // INT8 (1 B)
         outScaleBytes = 2ULL;                                       // FP16 scale (2 B)
@@ -422,7 +430,8 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 
     std::uint64_t idxKPerTok = 0;
     std::uint64_t idxScalePerTok = 0;
-    status = ComputeVllmDsaIndexerBytesPerToken(spec, cfg.indexerDtype, idxKPerTok, idxScalePerTok);
+    status = ComputeVllmDsaIndexerBytesPerToken(spec, cfg.kvDtype, cfg.indexerDtype, idxKPerTok,
+                                                idxScalePerTok);
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;

@@ -226,6 +226,8 @@ EOF
 | `client.namespace_value_sizes` | 可选项，格式为 `namespace:bytes`（多项用逗号分隔），为需要自动分配接收缓冲区的单对象读取提供固定字节数。推理引擎常规 KV Cache 读写均已指定目标长度，无需配置此项。 |
 | `client.offset_alignment` | 当 `inference.engine` 设为 `vllm_ascend` 或 `sglang` 时，此项指定 offset 的对齐字节数，默认 `512`，设为 `0` 时原样传递 offset。当 `inference.engine` 设为 `generic` 时，始终原样传递 offset。 |
 
+模型布局示例见 [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf)。使用与客户端相同的配置运行 `"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"`，核对各命名空间的容量。切换布局或对齐值后，避免用新布局读取旧数据。
+
 使用 **SGLang** 时，将 `$SDK_CONFIG` 中的 `inference.engine` 改为 `sglang`。部分 SGLang 版本在启动阶段会写入并读回一个 4096 字节的预热对象；若关闭了 Mooncake 内存池（如 `global_segment_size=0`），需同时补充租户默认 namespace 的对象长度（默认租户为 `default`，自定义租户请替换为 Mooncake 配置中的 `tenant_id`）：
 
 ```ini
