@@ -152,7 +152,8 @@ std::size_t ClientTaskManager::CursorKeyHash::operator()(const CursorKey& key) c
 }
 
 Status ClientTaskManager::ConfigureOffsets(
-    const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes)
+    const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps)
 {
     if (config.offsetAlignmentBytes < 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "offset alignment cannot be negative");
@@ -160,6 +161,7 @@ Status ClientTaskManager::ConfigureOffsets(
     offsetAlignmentBytes_ = config.offsetAlignmentBytes;
     engine_ = config.keyResolution.engine;
     valueSizes_ = &valueSizes;
+    offsetMaps_ = offsetMaps;
     return Status::OK();
 }
 
@@ -167,6 +169,7 @@ void ClientTaskManager::ResetOffsets()
 {
     readCursors_.clear();
     writeCursors_.clear();
+    offsetMaps_ = nullptr;
 }
 
 Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
@@ -221,10 +224,69 @@ Status ClientTaskManager::AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entri
     return Status::OK();
 }
 
+Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const
+{
+    if (offsetMaps_ == nullptr) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset maps are not configured");
+    }
+    std::uint32_t lastGnsid = 0;
+    bool hasCachedGnsid = false;
+    const NamespaceOffsetMap* activeMap = nullptr;
+    std::size_t passthroughLimit = 0;
+
+    for (auto& entry : entries) {
+        if (!hasCachedGnsid || entry.key.gnsid != lastGnsid) {
+            lastGnsid = entry.key.gnsid;
+            hasCachedGnsid = true;
+            activeMap = nullptr;
+            passthroughLimit = 0;
+            if (const auto nsIt = offsetMaps_->find(lastGnsid); nsIt != offsetMaps_->end()) {
+                activeMap = &nsIt->second;
+            } else if (valueSizes_ != nullptr) {
+                if (const auto szIt = valueSizes_->find(lastGnsid); szIt != valueSizes_->end()) {
+                    // Allow manually configured non-model namespaces (e.g., SGLang warmup
+                    // default:4096) to pass through when accessed as a single whole object.
+                    passthroughLimit = szIt->second;
+                }
+            }
+        }
+
+        const auto length = entry.buffer.region.size;
+        if (activeMap == nullptr) {
+            if (passthroughLimit > 0 && entry.offset == 0 && length > 0 &&
+                length <= passthroughLimit) {
+                continue;
+            }
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "offset map not configured for gnsid=" +
+                                     std::to_string(lastGnsid));
+        }
+
+        const auto offIt = activeMap->offsetMap.find(entry.offset);
+        if (offIt == activeMap->offsetMap.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "raw offset not found in offset map: offset=" +
+                                     std::to_string(entry.offset) + " gnsid=" +
+                                     std::to_string(lastGnsid));
+        }
+        if (length != offIt->second.expectedLength) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "slice length mismatch with offset map: length=" +
+                                     std::to_string(length) + " expected=" +
+                                     std::to_string(offIt->second.expectedLength));
+        }
+        if (!activeMap->isIdentity) { entry.offset = offIt->second.asuOffset; }
+    }
+    return Status::OK();
+}
+
 Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates,
                                        bool load)
 {
     if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
+    if (offsetMaps_ != nullptr && !offsetMaps_->empty()) {
+        return AlignWithOffsetMap(task.entries);
+    }
     if (engine_ == InferenceEngine::SGLANG) { return AlignFixedOffsets(task.entries); }
     if (engine_ != InferenceEngine::VLLM_ASCEND) { return Status::OK(); }
     const auto& entries = task.entries;

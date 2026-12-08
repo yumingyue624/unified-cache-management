@@ -28,6 +28,7 @@
 #include <memory>
 #include <unordered_map>
 #include <vector>
+#include "kv_offset_map.h"
 #include "task_context.h"
 #include "task_manager_base.h"
 
@@ -41,8 +42,11 @@ public:
     Status Wait(TaskId taskId, std::uint64_t waitTimeoutMs, TaskResult& result);
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
-    Status ConfigureOffsets(const KvClientConfig& config,
-                            const std::unordered_map<std::uint32_t, std::size_t>& valueSizes);
+    Status ConfigureOffsets(
+        const KvClientConfig& config,
+        const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
+        const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps = nullptr);
+    Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
     void ResetOffsets();
 
     static void CompleteWithError(const ClientTaskPtr& task, const Status& status);
@@ -97,6 +101,7 @@ private:
     InferenceEngine engine_{InferenceEngine::GENERIC};
     // Owned by the client and stable from worker startup through join.
     const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps_{nullptr};
     // These maps are only touched by the client worker after initialization.
     CursorMap readCursors_;
     CursorMap writeCursors_;

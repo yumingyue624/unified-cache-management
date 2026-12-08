@@ -1,0 +1,62 @@
+{
+  "glm-5.2": {
+    "num_hidden_layers": 78,
+    "kv_lora_rank": 512,
+    "qk_rope_head_dim": 64,
+    "index_head_dim": 128,
+    "paths": {
+      "vllm_ascend:layerwise": {
+        "rule": "vllm_dsa_layerwise",
+        "indexer_active_layers": 21
+      },
+      "vllm_ascend:bulk": {
+        "rule": "vllm_dsa_bulk",
+        "indexer_active_layers": 21
+      },
+      "sglang:direct_linker": {
+        "rule": "sglang_dsa_direct_linker"
+      }
+    }
+  },
+  "glm-5.3": {
+    "num_hidden_layers": 78,
+    "kv_lora_rank": 512,
+    "qk_rope_head_dim": 64,
+    "index_head_dim": 128,
+    "paths": {
+      "vllm_ascend:layerwise": {
+        "rule": "vllm_dsa_layerwise",
+        "indexer_active_layers": 21
+      },
+      "vllm_ascend:bulk": {
+        "rule": "vllm_dsa_bulk",
+        "indexer_active_layers": 21
+      },
+      "sglang:direct_linker": {
+        "rule": "sglang_dsa_direct_linker"
+      }
+    }
+  },
+  "deepseek-v4.1-flash": {
+    "num_hidden_layers": 43,
+    "kv_lora_rank": 512,
+    "qk_rope_head_dim": 64,
+    "index_head_dim": 128,
+    "sliding_window": 128,
+    "compress_ratios": [
+      0, 0, 4, 128, 4, 128, 4, 128, 4, 128,
+      4, 128, 4, 128, 4, 128, 4, 128, 4, 128,
+      4, 128, 4, 128, 4, 128, 4, 128, 4, 128,
+      4, 128, 4, 128, 4, 128, 4, 128, 4, 128,
+      4, 128, 4
+    ],
+    "paths": {
+      "vllm_ascend:bulk": {
+        "rule": "vllm_dsv4_bulk"
+      },
+      "sglang:direct_linker": {
+        "rule": "sglang_dsv4_direct_linker"
+      }
+    }
+  }
+}
