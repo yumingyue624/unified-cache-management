@@ -206,6 +206,14 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0_pp0");
     EXPECT_EQ(ordered[0].valueSizeBytes, 6904320U);
     EXPECT_EQ(ordered[0].offsetMap.size(), 120U);
+
+    // layerwise_max_transfer_bytes is invalid on bulk mode.
+    auto badBulk = MakeGlm52VllmConfig(false);
+    badBulk.vllm.layerwiseMaxTransferBytes = 65536U;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badBulk, kAlignmentBytes, mapsByGnsid)
+            .code,
+        StatusCode::INVALID_ARGUMENT);
 }
 
 TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndFp4)
@@ -537,9 +545,14 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     std::vector<ResolvedKVBuffer> shortOnIdentity = {makeEntry(kGnsid, 0U, 40960U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(shortOnIdentity).code, StatusCode::INVALID_ARGUMENT);
 
-    // Non-zero offset on warmup passthrough or unconfigured gnsid is rejected.
+    // Non-zero offset or > 24-bit length on warmup passthrough is rejected.
     std::vector<ResolvedKVBuffer> badWarmup = {makeEntry(warmupGnsid, 512U, 4096U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(badWarmup).code, StatusCode::INVALID_ARGUMENT);
+
+    const std::uint32_t hugeWarmupGnsid = HashNamespace("huge-warmup");
+    valueSizes.emplace(hugeWarmupGnsid, 0x1000000U);
+    std::vector<ResolvedKVBuffer> over24Warmup = {makeEntry(hugeWarmupGnsid, 0U, 0x1000000U)};
+    EXPECT_EQ(mgr.AlignWithOffsetMap(over24Warmup).code, StatusCode::INVALID_ARGUMENT);
 
     std::vector<ResolvedKVBuffer> unknownNs = {makeEntry(HashNamespace("unknown-ns"), 0U, 512U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(unknownNs).code, StatusCode::INVALID_ARGUMENT);

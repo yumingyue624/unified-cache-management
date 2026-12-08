@@ -14,6 +14,7 @@ find_tool_binary() {
         "${SCRIPT_DIR}/../bin/kv_ns_size_tool"
         "${SCRIPT_DIR}/../build/src/kv_ns_size_tool"
         "${SCRIPT_DIR}/../build/kv_semantics/src/kv_ns_size_tool"
+        "${SCRIPT_DIR}/../../build/kv_semantics/src/kv_ns_size_tool"
     )
     for candidate in "${candidates[@]}"; do
         if [[ -x "${candidate}" ]]; then

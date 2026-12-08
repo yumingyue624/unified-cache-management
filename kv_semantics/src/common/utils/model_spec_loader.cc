@@ -375,6 +375,28 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     status = ExtractOptionalUint32Array(node.objectVal, "index_source_layer_ids",
                                         outSpec.indexSourceLayerIds);
     if (!status.ok()) { return status; }
+    auto validateLayerIdList = [&](const char* fieldName,
+                                   const std::vector<std::uint32_t>& ids) -> Status {
+        std::unordered_set<std::uint32_t> seen;
+        seen.reserve(ids.size());
+        for (const std::uint32_t layer : ids) {
+            if (layer >= outSpec.numHiddenLayers) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     std::string(fieldName) + " contains out-of-range layer " +
+                                         std::to_string(layer) + " for model '" + rawName + "'");
+            }
+            if (!seen.insert(layer).second) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     std::string(fieldName) + " contains duplicate layer " +
+                                         std::to_string(layer) + " for model '" + rawName + "'");
+            }
+        }
+        return Status::OK();
+    };
+    status = validateLayerIdList("kv_source_layer_ids", outSpec.kvSourceLayerIds);
+    if (!status.ok()) { return status; }
+    status = validateLayerIdList("index_source_layer_ids", outSpec.indexSourceLayerIds);
+    if (!status.ok()) { return status; }
     if (node.objectVal.find("candidate_source_layer_id") != node.objectVal.end()) {
         std::uint32_t candidateLayer = 0;
         status =

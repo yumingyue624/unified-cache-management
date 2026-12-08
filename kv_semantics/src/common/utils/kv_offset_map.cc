@@ -409,6 +409,12 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (cfg.vllm.kvppSize == 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.vllm.kvpp_size must be > 0");
     }
+    if (!cfg.vllm.useLayerwise && cfg.vllm.layerwiseMaxTransferBytes > 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.layerwise_max_transfer_bytes is only supported when "
+            "model.vllm.use_layerwise=true");
+    }
 
     VllmDsaMainKvLayout mainLayout;
     auto status = ComputeVllmDsaMainKvLayout(spec, cfg.kvDtype, mainLayout);
@@ -560,9 +566,8 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     return Status::OK();
 }
 
-// DeepSeek-V4.1-Flash vLLM-Ascend multi-group layout (bulk and hybrid layerwise).
-// Mirrors vllm_ascend/models/deepseek_v41/cache_config.py, pool_worker.py, and
-// mooncake_layerwise.py (hybrid_block_key).
+// DeepSeek-V4.1-Flash vLLM-Ascend multi-group bulk layout.
+// Mirrors vllm_ascend/models/deepseek_v41/cache_config.py and pool_worker.py.
 Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                       const EngineCapabilitySpec& /*engineSpec*/,
                       std::vector<NamespaceSlicePlan>& outPlans)
@@ -585,6 +590,11 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.vllm.mtp_layers exceeds model num_nextn_predict_layers");
     }
+    if (cfg.vllm.layerwiseMaxTransferBytes > 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.layerwise_max_transfer_bytes is not supported for bulk deepseek-v4.1-flash");
+    }
 
     const std::string hw =
         cfg.vllm.hardwareProfile.empty() ? "a2_a3" : ToLowerAscii(cfg.vllm.hardwareProfile);
@@ -594,6 +604,11 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                                  cfg.vllm.hardwareProfile);
     }
     const bool isA5 = (hw == "a5");
+    if (isA5 && (headDim % 32U != 0 || spec.indexHeadDim % 32U != 0)) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "a5 hardware_profile requires head_dim and index_head_dim divisible "
+                             "by 32");
+    }
     const std::uint32_t requiredAlign = isA5 ? kDsv4A5IndexFoldRows : 2U;
     if (cfg.blockSize == 0 || cfg.blockSize % requiredAlign != 0) {
         return Status::Error(
