@@ -250,7 +250,6 @@ struct VllmModelOptions {
     bool useLayerwise{true};
     std::string hardwareProfile{"a2_a3"};
     std::uint32_t mtpLayers{0};
-    std::uint32_t kvppSize{1};
     std::uint64_t layerwiseMaxTransferBytes{0};
     bool mainKvStrideSplit{false};
     bool indexerStrideSplit{false};
@@ -262,6 +261,7 @@ struct SglangModelOptions {
     std::string draftMode{"none"};
     std::uint32_t draftLayers{0};
     std::string draftKvDtype;
+    bool swaBoundedReplay{false};
 };
 
 struct KvModelConfig {
@@ -273,7 +273,6 @@ struct KvModelConfig {
     std::uint32_t ppSize{1};
     std::vector<std::uint32_t> ppLayerCounts;
     std::uint32_t tpSize{1};
-    bool swaBoundedReplay{false};
 
     VllmModelOptions vllm;
     SglangModelOptions sglang;

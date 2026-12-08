@@ -33,6 +33,10 @@
 
 namespace kv {
 
+// sglang v0.5.23 MooncakeStore.__init__ unconditionally puts/gets a 4096-byte warmup object on
+// baseKvns (no _cp/_pp/_pool suffix). Shared by kv_ns_size_tool and InitModelOffsetMaps.
+constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
+
 // Unified intermediate representation emitted by Layer 2 transport-path expanders.
 struct NamespaceSlicePlan {
     std::string namespaceName;
