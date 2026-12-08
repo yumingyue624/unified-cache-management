@@ -30,6 +30,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "key_resolver.h"
 #include "kv_offset_map.h"
 #include "kv_types.h"
 #include "model_spec_loader.h"
@@ -154,7 +155,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     EXPECT_EQ(ordered[3].valueSizeBytes, 19U * 83968U + 4U * (16384U + 512U));
 }
 
-TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesMtpAndKvpp)
+TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
     std::vector<NamespaceOffsetMap> ordered;
@@ -182,15 +183,14 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesMtpAndKvpp)
     EXPECT_TRUE(ordered[0].isIdentity);
     EXPECT_EQ(ordered[0].offsetMap.at(100352U).expectedLength, 512U);
 
-    // MTP layer (1 extra layer with active indexer) + kvpp_size=2 at PP=1 -> tenant-a_pp0.
+    // MTP layer (1 extra layer with active indexer) at PP=1 -> tenant-a (vllm-ascend v0.30.0).
     auto mtpCfg = MakeGlm52VllmConfig(true);
     mtpCfg.vllm.mtpLayers = 1;
-    mtpCfg.vllm.kvppSize = 2;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, mtpCfg, kAlignmentBytes,
                                     mapsByGnsid, &ordered)
                     .ok());
     ASSERT_EQ(ordered.size(), 1U);
-    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_pp0");
+    EXPECT_EQ(ordered[0].namespaceName, "tenant-a");
     EXPECT_EQ(ordered[0].offsetMap.size(), 123U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 7004928U);
 }
@@ -372,15 +372,15 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[11].offsetMap.size(), 3U);
     EXPECT_EQ(ordered[11].valueSizeBytes, 3U * 69632U);
 
-    // 4) vLLM-Ascend swa_bounded_replay=true omits all SWA groups, leaving only group0.
-    vllmA5.swaBoundedReplay = true;
-    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmA5, kAlignmentBytes,
-                                    mapsByGnsid, &ordered)
-                    .ok());
-    ASSERT_EQ(ordered.size(), 1U);
-    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0_pp0");
+    // 4) vLLM-Ascend v0.30.0 deepseek-v4.1-flash only supports PP=1; PP>1 is rejected.
+    KvModelConfig vllmPp2 = vllmBulk;
+    vllmPp2.ppSize = 2;
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmPp2, kAlignmentBytes,
+                                  mapsByGnsid)
+                  .code,
+              StatusCode::UNSUPPORTED);
 
-    // 4) SGLang Direct Linker (GPU page_size=256, KVLayout.V4): exact PoolName namespaces,
+    // 5) SGLang Direct Linker (GPU page_size=256, KVLayout.V4): exact PoolName namespaces,
     //    C1=1 layer ([20]), C2=3 layers ([2,8,14], 128 slots), SWA=40 layers, FP4 forced indexer.
     KvModelConfig sglangCfg;
     sglangCfg.name = "deepseek-v4.1-flash";
@@ -408,9 +408,9 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[4].offsetMap.size(), 40U);
     EXPECT_EQ(ordered[4].valueSizeBytes, 6000384U);
 
-    // 5) SGLang V41 layout + swa_bounded_replay=true omits SWA; PP>1 is unsupported.
+    // 6) SGLang V41 layout + swa_bounded_replay=true omits SWA; PP>1 is unsupported.
     sglangCfg.kvDtype = "v41";
-    sglangCfg.swaBoundedReplay = true;
+    sglangCfg.sglang.swaBoundedReplay = true;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes,
                                     mapsByGnsid, &ordered)
                     .ok());
@@ -512,11 +512,16 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     ASSERT_EQ(valueSizes.count(warmupGnsid), 1U);
     EXPECT_EQ(valueSizes.at(warmupGnsid), 4096U);
 
-    // Conflicting pre-configured namespace_value_sizes is rejected by InitModelOffsetMaps.
+    // Conflicting pre-configured model or SGLang warmup namespace_value_sizes is rejected.
     std::unordered_map<std::uint32_t, std::size_t> badValueSizes;
     badValueSizes.emplace(HashNamespace("tenant-a_k_pp0"), 12345U);
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> ignoredMaps;
     EXPECT_EQ(InitModelOffsetMaps(clientCfg, badValueSizes, ignoredMaps).code,
+              StatusCode::INVALID_ARGUMENT);
+
+    std::unordered_map<std::uint32_t, std::size_t> badWarmupConfig;
+    badWarmupConfig.emplace(HashNamespace("tenant-a"), 8192U);
+    EXPECT_EQ(InitModelOffsetMaps(clientCfg, badWarmupConfig, ignoredMaps).code,
               StatusCode::INVALID_ARGUMENT);
 
     ClientTaskManager mgr;
@@ -597,6 +602,71 @@ TEST(KvOffsetMapTest, ModelSpecLoaderParsesExplicitArchAndOrthogonalEngineCapabi
     ASSERT_TRUE(spec.candidateSourceLayerId.has_value());
     EXPECT_EQ(*spec.candidateSourceLayerId, 20U);
     EXPECT_FALSE(engineSpec.supportsLayerwise);
+}
+
+TEST(KvOffsetMapTest, ModelSpecLoaderRejectsInvalidCandidateAndZeroRatioSourceLayer)
+{
+    const std::string path = "kv-offset-map-bad-spec-test.json";
+    ModelSpecRegistry registry;
+
+    // candidate_source_layer_id not listed in kv_source_layer_ids is rejected.
+    {
+        std::ofstream file(path);
+        file << R"({
+  "bad-cand": {
+    "arch": "dsv4",
+    "num_hidden_layers": 4,
+    "head_dim": 512,
+    "index_head_dim": 128,
+    "compress_ratios": [0, 2, 2, 1],
+    "kv_source_layer_ids": [1, 2],
+    "candidate_source_layer_id": 3,
+    "engines": { "vllm_ascend": { "supports_layerwise": false } }
+  }
+})";
+    }
+    EXPECT_EQ(LoadModelSpecsFromFile(path, registry).code, StatusCode::INVALID_ARGUMENT);
+
+    // kv_source_layer_id pointing to a compress_ratio=0 layer is rejected.
+    {
+        std::ofstream file(path);
+        file << R"({
+  "bad-ratio": {
+    "arch": "dsv4",
+    "num_hidden_layers": 4,
+    "head_dim": 512,
+    "index_head_dim": 128,
+    "compress_ratios": [0, 2, 2, 1],
+    "kv_source_layer_ids": [0, 2],
+    "engines": { "sglang": { "supports_layerwise": false, "supports_direct_linker": true } }
+  }
+})";
+    }
+    EXPECT_EQ(LoadModelSpecsFromFile(path, registry).code, StatusCode::INVALID_ARGUMENT);
+
+    std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, SglangKeyResolverScansRightmostDirectLinkerSuffix)
+{
+    KeyResolutionConfig cfg;
+    cfg.engine = InferenceEngine::SGLANG;
+    auto resolver = CreateDefaultKeyResolver(cfg, 0U);
+
+    // config_prefix containing "_cp0_pp0_" must not hijack the true trailing Direct Linker suffix.
+    ResolvedCacheKey resolved;
+    ASSERT_TRUE(resolver
+                    ->Resolve(CacheKey::FromString("model_cp0_pp0_v1_hash42_cp0_pp1_deepseek_v4_c1"),
+                              "tenant-a", resolved)
+                    .ok());
+    EXPECT_EQ(resolved.gnsid, HashNamespace("tenant-a_deepseek_v4_c1_pp1"));
+
+    // Warmup key without _cp/_pp/_pool suffix resolves directly to baseKvns.
+    ASSERT_TRUE(resolver
+                    ->Resolve(CacheKey::FromString("sglang_mooncake_store_warmup_key_deadbeef"),
+                              "tenant-a", resolved)
+                    .ok());
+    EXPECT_EQ(resolved.gnsid, HashNamespace("tenant-a"));
 }
 
 }  // namespace

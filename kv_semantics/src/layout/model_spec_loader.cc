@@ -372,31 +372,26 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     status =
         ExtractOptionalUint32Array(node.objectVal, "kv_source_layer_ids", outSpec.kvSourceLayerIds);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32Array(node.objectVal, "index_source_layer_ids",
-                                        outSpec.indexSourceLayerIds);
-    if (!status.ok()) { return status; }
-    auto validateLayerIdList = [&](const char* fieldName,
-                                   const std::vector<std::uint32_t>& ids) -> Status {
-        std::unordered_set<std::uint32_t> seen;
-        seen.reserve(ids.size());
-        for (const std::uint32_t layer : ids) {
-            if (layer >= outSpec.numHiddenLayers) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     std::string(fieldName) + " contains out-of-range layer " +
-                                         std::to_string(layer) + " for model '" + rawName + "'");
-            }
-            if (!seen.insert(layer).second) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     std::string(fieldName) + " contains duplicate layer " +
-                                         std::to_string(layer) + " for model '" + rawName + "'");
-            }
+    std::unordered_set<std::uint32_t> kvSourceSet;
+    kvSourceSet.reserve(outSpec.kvSourceLayerIds.size());
+    for (const std::uint32_t layer : outSpec.kvSourceLayerIds) {
+        if (layer >= outSpec.numHiddenLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_ids contains out-of-range layer " +
+                                     std::to_string(layer) + " for model '" + rawName + "'");
         }
-        return Status::OK();
-    };
-    status = validateLayerIdList("kv_source_layer_ids", outSpec.kvSourceLayerIds);
-    if (!status.ok()) { return status; }
-    status = validateLayerIdList("index_source_layer_ids", outSpec.indexSourceLayerIds);
-    if (!status.ok()) { return status; }
+        if (!kvSourceSet.insert(layer).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_ids contains duplicate layer " +
+                                     std::to_string(layer) + " for model '" + rawName + "'");
+        }
+        if (!outSpec.compressRatios.empty() &&
+            (layer >= outSpec.compressRatios.size() || outSpec.compressRatios[layer] == 0)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_id " + std::to_string(layer) +
+                                     " must have compress_ratio > 0 for model '" + rawName + "'");
+        }
+    }
     if (node.objectVal.find("candidate_source_layer_id") != node.objectVal.end()) {
         std::uint32_t candidateLayer = 0;
         status =
@@ -406,6 +401,12 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "candidate_source_layer_id out of range for model '" + rawName +
                                      "'");
+        }
+        if (!kvSourceSet.empty() && kvSourceSet.find(candidateLayer) == kvSourceSet.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "candidate_source_layer_id " + std::to_string(candidateLayer) +
+                                     " must be listed in kv_source_layer_ids for model '" +
+                                     rawName + "'");
         }
         outSpec.candidateSourceLayerId = candidateLayer;
     }

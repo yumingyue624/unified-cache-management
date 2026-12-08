@@ -56,7 +56,6 @@ struct ModelGeometrySpec {
     std::uint32_t slidingWindow{0};
     std::vector<std::uint32_t> compressRatios;
     std::vector<std::uint32_t> kvSourceLayerIds;
-    std::vector<std::uint32_t> indexSourceLayerIds;
     std::optional<std::uint32_t> candidateSourceLayerId;
     std::unordered_map<std::string, EngineCapabilitySpec> engines;
 };

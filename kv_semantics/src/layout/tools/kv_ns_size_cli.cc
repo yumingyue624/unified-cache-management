@@ -93,5 +93,10 @@ int main(int argc, char** argv)
     for (const auto& nsMap : orderedMaps) {
         std::cout << nsMap.namespaceName << ":" << nsMap.valueSizeBytes << "\n";
     }
+    // Mirror InitModelOffsetMaps: sglang v0.5.23 MooncakeStore.__init__ unconditionally runs
+    // warmup() with a 4096-byte object on baseKvns.
+    if (engine == kv::InferenceEngine::SGLANG && !modelConfig.baseKvns.empty()) {
+        std::cout << modelConfig.baseKvns << ":" << kv::kSglangWarmupObjectBytes << "\n";
+    }
     return 0;
 }
