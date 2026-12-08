@@ -1302,4 +1302,86 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
                            outOrdered);
 }
 
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           const std::string& specsFileOverride)
+{
+    outOffsetMaps.clear();
+    if (!config.modelConfig.Enabled()) { return Status::OK(); }
+
+    auto layoutStatus =
+        ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
+                            config.offsetAlignmentBytes, outOffsetMaps, nullptr, specsFileOverride);
+    if (!layoutStatus.ok()) { return layoutStatus; }
+
+    for (const auto& [gnsid, nsMap] : outOffsetMaps) {
+        auto [it, inserted] = valueSizesByGnsid.emplace(gnsid, nsMap.valueSizeBytes);
+        if (!inserted && it->second != nsMap.valueSizeBytes) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "configured namespace_value_sizes mismatches computed model layout size for '" +
+                    nsMap.namespaceName + "': configured=" + std::to_string(it->second) +
+                    " computed=" + std::to_string(nsMap.valueSizeBytes));
+        }
+    }
+
+    // SGLang MooncakeStore.__init__ unconditionally writes/reads a 4096-byte warmup object on
+    // baseKvns (no _cp/_pp/_pool suffix). Register passthrough automatically when not overridden.
+    if (config.keyResolution.engine == InferenceEngine::SGLANG &&
+        !config.modelConfig.baseKvns.empty()) {
+        constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
+        valueSizesByGnsid.emplace(HashNamespace(config.modelConfig.baseKvns),
+                                  kSglangWarmupObjectBytes);
+    }
+    return Status::OK();
+}
+
+Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
+                                    std::uint64_t length)
+{
+    if (offsetMaps == nullptr) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset maps are not configured");
+    }
+    if (!hasCachedGnsid || gnsid != lastGnsid) {
+        lastGnsid = gnsid;
+        hasCachedGnsid = true;
+        activeMap = nullptr;
+        passthroughLimit = 0;
+        if (const auto nsIt = offsetMaps->find(lastGnsid); nsIt != offsetMaps->end()) {
+            activeMap = &nsIt->second;
+        } else if (valueSizes != nullptr) {
+            if (const auto szIt = valueSizes->find(lastGnsid); szIt != valueSizes->end()) {
+                // Allow manually configured non-model namespaces (e.g., SGLang warmup
+                // default:4096) to pass through when accessed as a single whole object.
+                passthroughLimit = szIt->second;
+            }
+        }
+    }
+
+    if (activeMap == nullptr) {
+        if (passthroughLimit > 0 && offset == 0 && length > 0 &&
+            length <= kMaxProtocolSliceLength && length <= passthroughLimit) {
+            return Status::OK();
+        }
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "offset map not configured for gnsid=" + std::to_string(lastGnsid));
+    }
+
+    const auto offIt = activeMap->offsetMap.find(offset);
+    if (offIt == activeMap->offsetMap.end()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "raw offset not found in offset map: offset=" +
+                                 std::to_string(offset) + " gnsid=" + std::to_string(lastGnsid));
+    }
+    if (length != offIt->second.expectedLength) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "slice length mismatch with offset map: length=" +
+                                 std::to_string(length) + " expected=" +
+                                 std::to_string(offIt->second.expectedLength));
+    }
+    if (!activeMap->isIdentity) { offset = offIt->second.asuOffset; }
+    return Status::OK();
+}
+
 }  // namespace kv

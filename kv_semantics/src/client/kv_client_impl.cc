@@ -31,6 +31,7 @@
 #include <utility>
 #include "device.h"
 #include "kv_metrics/metrics.h"
+#include "kv_offset_map.h"
 #include "kv_types.h"
 #include "logger.h"
 #include "parser_common.h"
@@ -127,7 +128,6 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
     valueSizesByGnsid_.clear();
-    offsetMapsByGnsid_.clear();
     for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
         auto [it, inserted] = valueSizesByGnsid_.emplace(HashNamespace(namespaceName), bytes);
         if (!inserted && it->second != bytes) {
@@ -136,31 +136,13 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
     if (config.modelConfig.Enabled()) {
-        auto layoutStatus = ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
-                                                config.offsetAlignmentBytes, offsetMapsByGnsid_);
+        auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps);
         if (!layoutStatus.ok()) { return layoutStatus; }
-        for (const auto& [gnsid, nsMap] : offsetMapsByGnsid_) {
-            auto [it, inserted] = valueSizesByGnsid_.emplace(gnsid, nsMap.valueSizeBytes);
-            if (!inserted && it->second != nsMap.valueSizeBytes) {
-                return Status::Error(
-                    StatusCode::INVALID_ARGUMENT,
-                    "configured namespace_value_sizes mismatches computed model layout size for '" +
-                        nsMap.namespaceName + "': configured=" + std::to_string(it->second) +
-                        " computed=" + std::to_string(nsMap.valueSizeBytes));
-            }
-        }
-        // SGLang MooncakeStore.__init__ unconditionally writes/reads a 4096-byte warmup object on
-        // baseKvns (no _cp/_pp/_pool suffix). Register passthrough automatically when not overridden.
-        if (config.keyResolution.engine == InferenceEngine::SGLANG &&
-            !config.modelConfig.baseKvns.empty()) {
-            constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
-            valueSizesByGnsid_.emplace(HashNamespace(config.modelConfig.baseKvns),
-                                       kSglangWarmupObjectBytes);
-        }
     }
     auto offsetStatus =
-        taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, &offsetMapsByGnsid_);
+        taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, std::move(offsetMaps));
     if (!offsetStatus.ok()) { return offsetStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -240,7 +222,6 @@ Status KvClientImpl::Shutdown()
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
-        offsetMapsByGnsid_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }

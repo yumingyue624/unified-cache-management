@@ -503,19 +503,24 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     clientCfg.offsetAlignmentBytes = kAlignmentBytes;
     clientCfg.modelConfig = MakeGlm52SglangConfig();
 
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
-    ASSERT_TRUE(ComputeKvOffsetMaps(clientCfg.keyResolution.engine, clientCfg.modelConfig,
-                                    clientCfg.offsetAlignmentBytes, offsetMaps)
-                    .ok());
-
     std::unordered_map<std::uint32_t, std::size_t> valueSizes;
-    for (const auto& [gnsid, nsMap] : offsetMaps) { valueSizes.emplace(gnsid, nsMap.valueSizeBytes); }
-    // Simulate manually configured SGLang warmup namespace default:4096.
-    const std::uint32_t warmupGnsid = HashNamespace("default");
-    valueSizes.emplace(warmupGnsid, 4096U);
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
+    // InitModelOffsetMaps computes maps, populates valueSizes, and auto-registers SGLang's
+    // 4096-byte baseKvns warmup passthrough.
+    ASSERT_TRUE(InitModelOffsetMaps(clientCfg, valueSizes, offsetMaps).ok());
+    const std::uint32_t warmupGnsid = HashNamespace("tenant-a");
+    ASSERT_EQ(valueSizes.count(warmupGnsid), 1U);
+    EXPECT_EQ(valueSizes.at(warmupGnsid), 4096U);
+
+    // Conflicting pre-configured namespace_value_sizes is rejected by InitModelOffsetMaps.
+    std::unordered_map<std::uint32_t, std::size_t> badValueSizes;
+    badValueSizes.emplace(HashNamespace("tenant-a_k_pp0"), 12345U);
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> ignoredMaps;
+    EXPECT_EQ(InitModelOffsetMaps(clientCfg, badValueSizes, ignoredMaps).code,
+              StatusCode::INVALID_ARGUMENT);
 
     ClientTaskManager mgr;
-    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, &offsetMaps).ok());
+    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, std::move(offsetMaps)).ok());
 
     const std::uint32_t kGnsid = HashNamespace("tenant-a_k_pp0");
     const std::uint32_t idxGnsid = HashNamespace("tenant-a_indexer_pp0");
