@@ -150,6 +150,14 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                         " computed=" + std::to_string(nsMap.valueSizeBytes));
             }
         }
+        // SGLang MooncakeStore.__init__ unconditionally writes/reads a 4096-byte warmup object on
+        // baseKvns (no _cp/_pp/_pool suffix). Register passthrough automatically when not overridden.
+        if (config.keyResolution.engine == InferenceEngine::SGLANG &&
+            !config.modelConfig.baseKvns.empty()) {
+            constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
+            valueSizesByGnsid_.emplace(HashNamespace(config.modelConfig.baseKvns),
+                                       kSglangWarmupObjectBytes);
+        }
     }
     auto offsetStatus =
         taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, &offsetMapsByGnsid_);

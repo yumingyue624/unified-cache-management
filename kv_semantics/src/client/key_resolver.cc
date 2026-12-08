@@ -95,21 +95,27 @@ private:
     {
         result.identity = input;
         // Direct-linker suffix: _cp<rank>_pp<rank>_<pool>. Pool names may contain '_'.
+        // Scan from the right so an arbitrary config_prefix containing "_cp<d>_pp<d>_" never
+        // hijacks the suffix split.
         constexpr std::string_view cpPrefix = "_cp";
         constexpr std::string_view ppPrefix = "_pp";
         std::size_t pp = std::string_view::npos;
-        for (auto cp = input.find(cpPrefix); cp != std::string_view::npos;
-             cp = input.find(cpPrefix, cp + cpPrefix.size())) {
+        std::size_t searchPos = input.size();
+        while (searchPos > 0) {
+            const auto cp = input.rfind(cpPrefix, searchPos - 1);
+            if (cp == std::string_view::npos) { break; }
             const auto end = input.find('_', cp + cpPrefix.size());
-            if (end == std::string_view::npos || input.substr(end, ppPrefix.size()) != ppPrefix) {
-                continue;
+            if (end != std::string_view::npos &&
+                input.substr(end, ppPrefix.size()) == ppPrefix) {
+                std::uint32_t cpRank = 0;
+                if (ParseRank(input.substr(cp + cpPrefix.size(), end - cp - cpPrefix.size()),
+                              cpRank)
+                        .ok()) {
+                    pp = end;
+                    break;
+                }
             }
-            std::uint32_t cpRank = 0;
-            if (ParseRank(input.substr(cp + cpPrefix.size(), end - cp - cpPrefix.size()), cpRank)
-                    .ok()) {
-                pp = end;
-                break;
-            }
+            searchPos = cp;
         }
         if (pp == std::string_view::npos) { return Status::OK(); }
         const auto rankBegin = pp + ppPrefix.size();

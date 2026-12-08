@@ -40,8 +40,14 @@ namespace kv {
 namespace {
 
 constexpr std::uint32_t kVllmKernelBlockSize = 128;
-constexpr std::uint32_t kDsv4StateRingRows = 32;
+constexpr std::uint32_t kDsv4A5IndexFoldRows = 8;
+constexpr std::uint64_t kDsv4A5IndexFoldRowBytes = 544;  // 8 * (64 + 4) packed uint8
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
+
+std::uint64_t CeilAlign64(std::uint64_t value, std::uint64_t align)
+{
+    return ((value + align - 1ULL) / align) * align;
+}
 
 std::string TrimView(std::string_view text)
 {
@@ -124,7 +130,7 @@ struct LayerRange {
 };
 
 Status SplitLayersByPP(std::uint32_t totalLayers, std::uint32_t ppSize,
-                       const std::vector<std::uint32_t>& ppLayerCounts,
+                       const std::vector<std::uint32_t>& ppLayerCounts, bool remainderAtBack,
                        std::vector<LayerRange>& outRanges)
 {
     if (totalLayers == 0) {
@@ -164,17 +170,25 @@ Status SplitLayersByPP(std::uint32_t totalLayers, std::uint32_t ppSize,
         return Status::OK();
     }
 
-    // Default uniform partition matching vLLM get_pp_indices (remainder distributed +1 to front).
+    // Default uniform partition: vLLM get_pp_indices puts +1 remainder on front stages, whereas
+    // SGLang get_pp_indices (sglang/srt/distributed/utils.py) puts +1 remainder on back stages.
     const std::uint32_t base = totalLayers / ppSize;
     const std::uint32_t rem = totalLayers % ppSize;
     std::uint32_t cursor = 0;
     for (std::uint32_t stage = 0; stage < ppSize; ++stage) {
-        const std::uint32_t count = base + (stage < rem ? 1U : 0U);
+        const bool extra = remainderAtBack ? (stage >= ppSize - rem) : (stage < rem);
+        const std::uint32_t count = base + (extra ? 1U : 0U);
         outRanges.push_back(LayerRange{cursor, cursor + count});
         cursor += count;
     }
     return Status::OK();
 }
+
+struct VllmDsaMainKvLayout {
+    // Per-token byte width of each separate backing tensor per layer.
+    // Packed C8/INT8/TurboQuant use 1 fused slice; BF16/FP16 use 2 separate slices (k_nope, k_pe).
+    std::vector<std::uint64_t> bytesPerTokenSlices;
+};
 
 void AppendSegments(std::uint64_t rawBytes, std::uint32_t strideSegments,
                     std::uint64_t maxTransferBytes, std::vector<std::uint64_t>& outSlices)
@@ -195,28 +209,45 @@ void AppendSegments(std::uint64_t rawBytes, std::uint32_t strideSegments,
     }
 }
 
-Status ComputeVllmDsaMainKvBytesPerToken(const ModelGeometrySpec& spec, const std::string& kvDtype,
-                                         std::uint64_t& outBytes)
+Status ComputeVllmDsaMainKvLayout(const ModelGeometrySpec& spec, const std::string& kvDtype,
+                                  VllmDsaMainKvLayout& outLayout)
 {
     if (spec.kvLoraRank == 0 || spec.qkRopeHeadDim == 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "DSA model spec requires kv_lora_rank and qk_rope_head_dim");
     }
+    outLayout.bytesPerTokenSlices.clear();
     const std::string dtype = ToLowerAscii(kvDtype);
-    if (dtype == "c8" || dtype == "fp8_e4m3" || dtype == "fp8") {
+    if (dtype == "c8" || dtype == "int8" || dtype == "fp8_e4m3" || dtype == "fp8") {
         if (spec.kvLoraRank % 128 != 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "kv_lora_rank must be divisible by 128 for scaled 8-bit KV");
         }
         const std::uint64_t scaleGroups = spec.kvLoraRank / 128;
-        // NoPE (1 B) + RoPE (BF16, 2 B) + per-128-dim FP32 scale (4 B).
-        outBytes = static_cast<std::uint64_t>(spec.kvLoraRank) +
-                   static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL;
+        // Single fused tensor: NoPE (1 B) + RoPE (BF16, 2 B) + per-128-dim FP32 scale (4 B).
+        outLayout.bytesPerTokenSlices.push_back(
+            static_cast<std::uint64_t>(spec.kvLoraRank) +
+            static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL);
+        return Status::OK();
+    }
+    if (dtype == "turboquant_4bit_nc") {
+        if (spec.kvLoraRank % 2 != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_lora_rank must be even for turboquant_4bit_nc");
+        }
+        // Single fused tensor (attention/utils.py::get_tq_fused_slot_bytes):
+        // kv_lora_rank / 2 + qk_rope_head_dim * 2 + 2 = 386 B/token for 512/64.
+        outLayout.bytesPerTokenSlices.push_back(
+            static_cast<std::uint64_t>(spec.kvLoraRank / 2U) +
+            static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL + 2ULL);
         return Status::OK();
     }
     if (dtype == "bf16" || dtype == "fp16" || dtype == "bfloat16" || dtype == "float16") {
-        outBytes =
-            (static_cast<std::uint64_t>(spec.kvLoraRank) + spec.qkRopeHeadDim) * 2ULL;
+        // vLLM-Ascend SFA BF16/FP16 allocates two distinct backing tensors per layer:
+        // k_nope (kv_lora_rank * 2 B/tok) followed by k_pe (qk_rope_head_dim * 2 B/tok).
+        outLayout.bytesPerTokenSlices.push_back(static_cast<std::uint64_t>(spec.kvLoraRank) * 2ULL);
+        outLayout.bytesPerTokenSlices.push_back(
+            static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL);
         return Status::OK();
     }
     return Status::Error(StatusCode::UNSUPPORTED,
@@ -236,6 +267,22 @@ Status ComputeVllmDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
     if (dtype == "int8") {
         outKBytes = static_cast<std::uint64_t>(spec.indexHeadDim);  // INT8 (1 B)
         outScaleBytes = 2ULL;                                       // FP16 scale (2 B)
+        return Status::OK();
+    }
+    if (dtype == "fp8" || dtype == "fp8_e4m3") {
+        // A5 LI C8 (worker/v2/attn_utils.py): float8_e4m3fn K (1 B) + float32 scale (4 B).
+        outKBytes = static_cast<std::uint64_t>(spec.indexHeadDim);
+        outScaleBytes = 4ULL;
+        return Status::OK();
+    }
+    if (dtype == "mxfp4" || dtype == "c4") {
+        if (spec.indexHeadDim % 32 != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "index_head_dim must be divisible by 32 for mxfp4 indexer");
+        }
+        // LI C4: packed 4-bit K (index_head_dim / 2) + UE8M0 scale (index_head_dim / 32).
+        outKBytes = static_cast<std::uint64_t>(spec.indexHeadDim / 2U);
+        outScaleBytes = static_cast<std::uint64_t>(spec.indexHeadDim / 32U);
         return Status::OK();
     }
     if (dtype == "bf16" || dtype == "fp16" || dtype == "bfloat16" || dtype == "float16") {
@@ -269,9 +316,11 @@ Status ComputeSglangDsaMainKvBytesPerToken(const ModelGeometrySpec& spec,
                        static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL;
             return Status::OK();
         }
-        if (backend == "trtllm") {
+        if (backend == "trtllm" || backend == "prims_ts" || backend == "tilelang") {
+            // Raw FP8 MLA cache layout (dsa_backend.py / kv_cache_configurator.py):
+            // kv_lora_rank + qk_rope_head_dim = 576 B/token (1 B/elem, no fp8_ds_mla tile scales).
             outBytes = static_cast<std::uint64_t>(spec.kvLoraRank) +
-                       static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL;
+                       static_cast<std::uint64_t>(spec.qkRopeHeadDim);
             return Status::OK();
         }
         return Status::Error(StatusCode::UNSUPPORTED,
@@ -293,16 +342,17 @@ Status ComputeSglangDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "DSA model spec requires index_head_dim as positive multiple of 128");
     }
-    const std::uint64_t scaleGroups = spec.indexHeadDim / 128;
     const std::string dtype = indexerDtype.empty() ? "fp8_e4m3" : ToLowerAscii(indexerDtype);
     if (dtype == "fp8_e4m3" || dtype == "fp8") {
         // FP8 E4M3 K (1 B) + FP32 scale per 128 dims (4 B) -> 132 B/token for dim=128.
+        const std::uint64_t scaleGroups = spec.indexHeadDim / 128;
         outBytes = static_cast<std::uint64_t>(spec.indexHeadDim) + scaleGroups * 4ULL;
         return Status::OK();
     }
     if (dtype == "fp4") {
-        // FP4 E2M1 K (0.5 B) + UE8M0 scale per 128 dims (4 B) -> 68 B/token for dim=128.
-        outBytes = static_cast<std::uint64_t>(spec.indexHeadDim / 2U) + scaleGroups * 4ULL;
+        // FP4 E2M1 K (0.5 B) + 1 B UE8M0 scale per 32 dims -> 64 + 4 = 68 B/token for dim=128.
+        outBytes = static_cast<std::uint64_t>(spec.indexHeadDim / 2U) +
+                   static_cast<std::uint64_t>(spec.indexHeadDim / 32U);
         return Status::OK();
     }
     return Status::Error(StatusCode::UNSUPPORTED,
@@ -314,15 +364,12 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(const ModelGeometry
 {
     std::unordered_set<std::uint32_t> active;
     if (!engineSpec.indexerLayerIndices.empty()) {
+        active.reserve(engineSpec.indexerLayerIndices.size());
         for (const std::uint32_t layer : engineSpec.indexerLayerIndices) { active.insert(layer); }
         return active;
     }
-    const std::uint32_t count =
-        engineSpec.indexerActiveLayers > 0
-            ? std::min(engineSpec.indexerActiveLayers, spec.numHiddenLayers)
-            : spec.numHiddenLayers;
-    active.reserve(count);
-    for (std::uint32_t layer = 0; layer < count; ++layer) { active.insert(layer); }
+    active.reserve(spec.numHiddenLayers);
+    for (std::uint32_t layer = 0; layer < spec.numHiddenLayers; ++layer) { active.insert(layer); }
     return active;
 }
 
@@ -345,9 +392,16 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (cfg.kvDtype.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_dtype is required");
     }
+    if (cfg.vllm.mtpLayers > spec.numNextnPredictLayers) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.vllm.mtp_layers exceeds model num_nextn_predict_layers");
+    }
+    if (cfg.vllm.kvppSize == 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.vllm.kvpp_size must be > 0");
+    }
 
-    std::uint64_t mainPerTok = 0;
-    auto status = ComputeVllmDsaMainKvBytesPerToken(spec, cfg.kvDtype, mainPerTok);
+    VllmDsaMainKvLayout mainLayout;
+    auto status = ComputeVllmDsaMainKvLayout(spec, cfg.kvDtype, mainLayout);
     if (!status.ok()) { return status; }
 
     std::uint64_t idxKPerTok = 0;
@@ -356,17 +410,31 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;
-    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
+    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
+                             /*remainderAtBack=*/false, ranges);
     if (!status.ok()) { return status; }
 
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec, engineSpec);
-    const std::uint64_t mainSliceBytes = mainPerTok * cfg.blockSize;
     const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
     const std::uint64_t idxScaleSliceBytes = idxScalePerTok * cfg.blockSize;
     const std::uint32_t mainStrideSegments =
         cfg.vllm.mainKvStrideSplit ? (cfg.blockSize / kVllmKernelBlockSize) : 1U;
+    const std::uint32_t indexerStrideSegments =
+        cfg.vllm.indexerStrideSplit ? (cfg.blockSize / kVllmKernelBlockSize) : 1U;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
     const bool bulkMode = !cfg.vllm.useLayerwise;
+
+    auto appendLayerSlices = [&](bool hasIndexer, std::vector<std::uint64_t>& outSlices) {
+        for (const std::uint64_t perTokBytes : mainLayout.bytesPerTokenSlices) {
+            AppendSegments(perTokBytes * cfg.blockSize, mainStrideSegments, maxBytes, outSlices);
+        }
+        if (hasIndexer) {
+            AppendSegments(idxKSliceBytes, indexerStrideSegments, maxBytes, outSlices);
+            if (idxScaleSliceBytes > 0) {
+                AppendSegments(idxScaleSliceBytes, indexerStrideSegments, maxBytes, outSlices);
+            }
+        }
+    };
 
     outPlans.clear();
     outPlans.reserve(cfg.ppSize);
@@ -375,21 +443,24 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
         if (bulkMode) {
             // ChunkPoolKey always emits @pp_rank:<r>@group:0 -> <base>_group0_pp<r>.
             plan.namespaceName = FormatNamespaceName(cfg.baseKvns, "group0", ppRank);
-        } else if (cfg.ppSize == 1) {
-            // Single-group layerwise PP=1 emits no @group/@pp_rank fields -> <base>.
+        } else if (cfg.ppSize == 1 && cfg.vllm.kvppSize == 1) {
+            // Single-group layerwise PP=1 without kvpp emits no @group/@pp_rank -> <base>.
             plan.namespaceName = cfg.baseKvns;
         } else {
+            // PP>1 or kvpp_size>1 emits @pp_rank:<r> -> <base>_pp<r>.
             plan.namespaceName = FormatNamespaceName(cfg.baseKvns, std::nullopt, ppRank);
         }
 
         const LayerRange range = ranges[ppRank];
         for (std::uint32_t layer = range.start; layer < range.end; ++layer) {
-            AppendSegments(mainSliceBytes, mainStrideSegments, maxBytes, plan.sliceLengths);
-            if (activeIndexerLayers.find(layer) != activeIndexerLayers.end()) {
-                AppendSegments(idxKSliceBytes, 1U, maxBytes, plan.sliceLengths);
-                if (idxScaleSliceBytes > 0) {
-                    AppendSegments(idxScaleSliceBytes, 1U, maxBytes, plan.sliceLengths);
-                }
+            const bool hasIndexer = activeIndexerLayers.find(layer) != activeIndexerLayers.end();
+            appendLayerSlices(hasIndexer, plan.sliceLengths);
+        }
+        // MTP/draft layers reside on the last PP stage and always include an active indexer
+        // (patch_deepseek_v2.py::_should_skip_indexer_init returns False for MTP layers).
+        if (ppRank + 1 == cfg.ppSize) {
+            for (std::uint32_t mtp = 0; mtp < cfg.vllm.mtpLayers; ++mtp) {
+                appendLayerSlices(/*hasIndexer=*/true, plan.sliceLengths);
             }
         }
         outPlans.emplace_back(std::move(plan));
@@ -447,7 +518,8 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;
-    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
+    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
+                             /*remainderAtBack=*/true, ranges);
     if (!status.ok()) { return status; }
 
     const std::uint64_t mainSliceBytes = mainPerTok * cfg.blockSize;
@@ -478,7 +550,9 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     return Status::OK();
 }
 
-// DeepSeek-V4.1-Flash vLLM-Ascend multi-group CED layout (bulk mode).
+// DeepSeek-V4.1-Flash vLLM-Ascend multi-group layout (bulk and hybrid layerwise).
+// Mirrors vllm_ascend/models/deepseek_v41/cache_config.py, pool_worker.py, and
+// mooncake_layerwise.py (hybrid_block_key).
 Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                       const EngineCapabilitySpec& /*engineSpec*/,
                       std::vector<NamespaceSlicePlan>& outPlans)
@@ -486,19 +560,20 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
     }
-    if (cfg.blockSize != 32 && cfg.blockSize != 64 && cfg.blockSize != 128) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "vllm_ascend deepseek-v4.1-flash requires model.block_size in "
-                             "{32, 64, 128}");
-    }
     if (spec.compressRatios.size() != spec.numHiddenLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "deepseek-v4.1-flash model-configs.json requires compress_ratios "
                              "matching num_hidden_layers");
     }
-    if (spec.kvLoraRank == 0 || spec.indexHeadDim == 0) {
+    const std::uint32_t headDim = spec.headDim > 0 ? spec.headDim : spec.kvLoraRank;
+    if (headDim == 0 || spec.indexHeadDim == 0 || spec.kvSourceLayerIds.empty()) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "deepseek-v4.1-flash spec requires head_dim, index_head_dim, and kv_source_layer_ids");
+    }
+    if (cfg.vllm.mtpLayers > spec.numNextnPredictLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "deepseek-v4.1-flash spec requires kv_lora_rank and index_head_dim");
+                             "model.vllm.mtp_layers exceeds model num_nextn_predict_layers");
     }
 
     const std::string hw =
@@ -508,64 +583,182 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                              "unsupported model.vllm.hardware_profile: " +
                                  cfg.vllm.hardwareProfile);
     }
+    const bool isA5 = (hw == "a5");
+    const std::uint32_t requiredAlign = isA5 ? kDsv4A5IndexFoldRows : 2U;
+    if (cfg.blockSize == 0 || cfg.blockSize % requiredAlign != 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            std::string("vllm_ascend deepseek-v4.1-flash requires model.block_size as positive "
+                        "multiple of ") +
+                std::to_string(requiredAlign) + " for hardware_profile=" + hw);
+    }
 
     std::vector<LayerRange> ranges;
-    auto status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
+    auto status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
+                                  /*remainderAtBack=*/false, ranges);
     if (!status.ok()) { return status; }
 
-    // Per-token byte sizes matching vllm_ascend/models/deepseek_v41/cache_config.py.
-    const bool isA5 = (hw == "a5");
+    // Per-row / per-token byte sizes matching vllm_ascend/models/deepseek_v41/cache_config.py.
     const std::uint64_t mlaPerRowBytes =
-        isA5 ? (static_cast<std::uint64_t>(spec.kvLoraRank / 2U) +
-                static_cast<std::uint64_t>(spec.kvLoraRank / 16U) * 2ULL)
-             : (static_cast<std::uint64_t>(spec.kvLoraRank) * 2ULL);
+        isA5 ? (static_cast<std::uint64_t>(headDim / 2U) +
+                static_cast<std::uint64_t>(headDim / 16U) * 2ULL)
+             : (static_cast<std::uint64_t>(headDim) * 2ULL);
     const std::uint64_t idxKPerRowBytes =
         isA5 ? static_cast<std::uint64_t>(spec.indexHeadDim / 2U)
              : static_cast<std::uint64_t>(spec.indexHeadDim);
     const std::uint64_t idxScalePerRowBytes =
         isA5 ? static_cast<std::uint64_t>(spec.indexHeadDim / 32U) : 2ULL;
+    const std::uint64_t idxFoldedSliceBytes =
+        static_cast<std::uint64_t>(cfg.blockSize / kDsv4A5IndexFoldRows) * kDsv4A5IndexFoldRowBytes;
     const std::uint64_t swaPerTokBytes =
-        isA5 ? (static_cast<std::uint64_t>(spec.kvLoraRank) +
-                static_cast<std::uint64_t>(spec.kvLoraRank / 32U) * 2ULL)
-             : (static_cast<std::uint64_t>(spec.kvLoraRank) * 2ULL);
-    const std::uint64_t stateRingSliceBytes =
-        static_cast<std::uint64_t>(kDsv4StateRingRows) * spec.kvLoraRank * 2ULL;
+        isA5 ? (static_cast<std::uint64_t>(headDim) +
+                static_cast<std::uint64_t>(headDim / 32U) * 2ULL)
+             : (static_cast<std::uint64_t>(headDim) * 2ULL);
+    const std::uint64_t swaSliceBytes = swaPerTokBytes * cfg.blockSize;
+
+    // Multi-group hybrid layerwise at PP=1 emits @group:<g> without @pp_rank:
+    // (mooncake_layerwise.py::hybrid_block_key); bulk and PP>1 emit both @pp_rank:<r>@group:<g>.
+    auto formatGroupNs = [&](std::uint32_t groupId, std::uint32_t ppRank) {
+        const std::string groupComp = "group" + std::to_string(groupId);
+        if (cfg.vllm.useLayerwise && cfg.ppSize == 1) {
+            return FormatNamespaceName(cfg.baseKvns, groupComp, std::nullopt);
+        }
+        return FormatNamespaceName(cfg.baseKvns, groupComp, ppRank);
+    };
+
+    std::vector<std::uint32_t> sortedSources = spec.kvSourceLayerIds;
+    std::sort(sortedSources.begin(), sortedSources.end());
 
     outPlans.clear();
     for (std::uint32_t ppRank = 0; ppRank < cfg.ppSize; ++ppRank) {
         const LayerRange range = ranges[ppRank];
-        NamespaceSlicePlan mlaGroup;
-        mlaGroup.namespaceName = FormatNamespaceName(cfg.baseKvns, "group0", ppRank);
+        const std::uint32_t localSwaCount = range.end - range.start;
+        const std::uint32_t stageDraftLayers =
+            (ppRank + 1 == cfg.ppSize) ? cfg.vllm.mtpLayers : 0U;
 
-        NamespaceSlicePlan stateGroup;
-        stateGroup.namespaceName = FormatNamespaceName(cfg.baseKvns, "group1", ppRank);
-
-        NamespaceSlicePlan swaGroup;
-        swaGroup.namespaceName = FormatNamespaceName(cfg.baseKvns, "group2", ppRank);
-
-        for (std::uint32_t layer = range.start; layer < range.end; ++layer) {
-            const std::uint32_t ratio = spec.compressRatios[layer];
-            if (ratio == 0) {
-                // Pure SWA layer (sliding window attention).
-                swaGroup.sliceLengths.push_back(swaPerTokBytes * cfg.blockSize);
-                continue;
+        std::vector<std::uint32_t> localFull;
+        bool hasLocalState = false;
+        for (const std::uint32_t layer : sortedSources) {
+            if (layer >= range.start && layer < range.end) {
+                localFull.push_back(layer);
+                if (spec.compressRatios[layer] > 1U) { hasLocalState = true; }
             }
-            // Compressed long-context MLA + Indexer + Compressor circular state ring.
-            const std::uint64_t compressedRows = std::max<std::uint64_t>(1ULL, cfg.blockSize);
-            mlaGroup.sliceLengths.push_back(mlaPerRowBytes * compressedRows);
-            mlaGroup.sliceLengths.push_back(idxKPerRowBytes * compressedRows);
-            mlaGroup.sliceLengths.push_back(idxScalePerRowBytes * compressedRows);
-            stateGroup.sliceLengths.push_back(stateRingSliceBytes);
         }
 
-        if (!mlaGroup.sliceLengths.empty()) { outPlans.emplace_back(std::move(mlaGroup)); }
-        if (!stateGroup.sliceLengths.empty()) { outPlans.emplace_back(std::move(stateGroup)); }
-        if (!swaGroup.sliceLengths.empty()) { outPlans.emplace_back(std::move(swaGroup)); }
+        if (localFull.empty()) {
+            // cache_config.py:166-168, 196-197: SWA-only stage gives each layer its own group.
+            if (!cfg.swaBoundedReplay) {
+                const std::uint32_t totalSwaGroups = localSwaCount + stageDraftLayers;
+                for (std::uint32_t g = 0; g < totalSwaGroups; ++g) {
+                    NamespaceSlicePlan plan;
+                    plan.namespaceName = formatGroupNs(g, ppRank);
+                    plan.sliceLengths.push_back(swaSliceBytes);
+                    outPlans.emplace_back(std::move(plan));
+                }
+            }
+            continue;
+        }
+
+        // group0: Full-context MLA + Indexer owned ONLY by local kv_source_layer_ids.
+        // pool_worker.py:613 sorts layer names lexicographically inside each physical layer:
+        //   ".indexer.k_cache" < ".indexer.k_cache_folded" (A5 L20) < ".long_kv_cache".
+        NamespaceSlicePlan mlaGroup;
+        mlaGroup.namespaceName = formatGroupNs(0U, ppRank);
+        for (const std::uint32_t layer : localFull) {
+            const std::uint32_t ratio = spec.compressRatios[layer];
+            if (ratio == 0 || cfg.blockSize % ratio != 0) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "invalid compress_ratio for kv_source_layer_id " +
+                                         std::to_string(layer));
+            }
+            const std::uint64_t compressedRows = static_cast<std::uint64_t>(cfg.blockSize / ratio);
+            mlaGroup.sliceLengths.push_back(idxKPerRowBytes * compressedRows);
+            mlaGroup.sliceLengths.push_back(idxScalePerRowBytes * compressedRows);
+            if (isA5 && spec.candidateSourceLayerId.has_value() &&
+                *spec.candidateSourceLayerId == layer) {
+                mlaGroup.sliceLengths.push_back(idxFoldedSliceBytes);
+            }
+            mlaGroup.sliceLengths.push_back(mlaPerRowBytes * compressedRows);
+        }
+        outPlans.emplace_back(std::move(mlaGroup));
+
+        // group1 (AscendCircularBufferSpec compressor state) has prefix_cacheable=False in
+        // vLLM-Ascend and is never stored/loaded in Mooncake, but it still occupies group_id=1 in
+        // kv_cache_groups when ratio>1 state layers exist, so SWA groups start at group2.
+        const std::uint32_t swaGroupStart = hasLocalState ? 2U : 1U;
+        if (cfg.swaBoundedReplay) { continue; }
+
+        // Target SWA groups: every backbone layer owns an SWA cache, distributed across
+        // len(localFull) physical slots and transposed by zip(*swa_columns) (cache_config.py:224).
+        const std::size_t numSlots = localFull.size();
+        const std::uint32_t numSwaGroups = static_cast<std::uint32_t>(localSwaCount / numSlots);
+        for (std::uint32_t g = 0; g < numSwaGroups; ++g) {
+            NamespaceSlicePlan swaGroup;
+            swaGroup.namespaceName = formatGroupNs(swaGroupStart + g, ppRank);
+            swaGroup.sliceLengths.assign(numSlots, swaSliceBytes);
+            outPlans.emplace_back(std::move(swaGroup));
+        }
+
+        // Optional DSpark draft SWA group (group12 at PP=1 with 3 draft layers).
+        if (stageDraftLayers > 0) {
+            NamespaceSlicePlan draftGroup;
+            draftGroup.namespaceName = formatGroupNs(swaGroupStart + numSwaGroups, ppRank);
+            draftGroup.sliceLengths.assign(stageDraftLayers, swaSliceBytes);
+            outPlans.emplace_back(std::move(draftGroup));
+        }
     }
     return Status::OK();
 }
 
-// DeepSeek-V4.1-Flash SGLang Direct Linker multi-pool layout (C1 / C2 / Indexer / SWA).
+Status ComputeSglangDsv4PageBytes(std::uint32_t headDim, const std::string& kvDtype,
+                                  const std::string& attnBackend, std::uint64_t slots,
+                                  bool isCompressed, std::uint64_t& outBytes)
+{
+    const std::string dtype = ToLowerAscii(kvDtype);
+    const std::string backend = attnBackend.empty() ? "flashmla" : ToLowerAscii(attnBackend);
+
+    // Matches sglang/kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes
+    // and sglang/srt/hardware_backend/npu/dsv4/dsv4_memory_pool.py.
+    if (dtype == "v4" || ((dtype == "fp8_e4m3" || dtype == "fp8") && backend == "flashmla")) {
+        outBytes = CeilAlign64(slots * 584ULL, 576ULL);
+        return Status::OK();
+    }
+    if (dtype == "v41" || dtype == "v41_new") {
+        const bool interleaved = (dtype == "v41_new");
+        if (isCompressed) {
+            // resolve_compressed_kv_layout defaults to V41_FP4 / V41_FP4_NEW (288 B/tok).
+            outBytes = CeilAlign64(slots * 288ULL, interleaved ? 288ULL : 256ULL);
+        } else {
+            outBytes = CeilAlign64(slots * 528ULL, interleaved ? 528ULL : 512ULL);
+        }
+        return Status::OK();
+    }
+    if (dtype == "v41_fp8" || dtype == "v41_fp8_new") {
+        const bool interleaved = (dtype == "v41_fp8_new");
+        outBytes = CeilAlign64(slots * 528ULL, interleaved ? 528ULL : 512ULL);
+        return Status::OK();
+    }
+    if (dtype == "uniform_fp8" ||
+        ((dtype == "fp8_e4m3" || dtype == "fp8") && backend == "trtllm")) {
+        outBytes = slots * 512ULL;
+        return Status::OK();
+    }
+    if (dtype == "bf16" || dtype == "bfloat16" || dtype == "fp16" || dtype == "float16") {
+        outBytes = slots * static_cast<std::uint64_t>(headDim) * 2ULL;
+        return Status::OK();
+    }
+    if (dtype == "npu_a5" || dtype == "a5_packed") {
+        outBytes = slots * 640ULL;
+        return Status::OK();
+    }
+    return Status::Error(StatusCode::UNSUPPORTED,
+                         "unsupported sglang deepseek-v4.1-flash model.kv_dtype/attn_backend: " +
+                             kvDtype + " / " + backend);
+}
+
+// DeepSeek-V4.1-Flash SGLang Direct Linker multi-pool layout.
+// Mirrors sglang/srt/mem_cache/deepseek_v4_memory_pool.py, linker_pool_assembler.py, and
+// hybrid_pool_assembler.py (_dsv4_low_ratio_regions).
 Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                         const EngineCapabilitySpec& /*engineSpec*/,
                         std::vector<NamespaceSlicePlan>& outPlans)
@@ -579,75 +772,108 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (cfg.kvDtype.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_dtype is required");
     }
-    if (ToLowerAscii(cfg.sglang.draftMode) != "none" || cfg.sglang.draftLayers != 0) {
+    if (cfg.ppSize > 1) {
         return Status::Error(
             StatusCode::UNSUPPORTED,
-            "deepseek-v4.1-flash sglang direct_linker currently supports model.sglang.draft_mode="
-            "none only; DSpark draft persistence requires per-path verification");
+            "sglang deepseek-v4.1-flash does not support pp_size > 1");
     }
-    if (spec.compressRatios.size() != spec.numHiddenLayers) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "deepseek-v4.1-flash model-configs.json requires compress_ratios "
-                             "matching num_hidden_layers");
+    const std::string draftMode = ToLowerAscii(cfg.sglang.draftMode);
+    if (draftMode == "none") {
+        if (cfg.sglang.draftLayers != 0) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.sglang.draft_layers must be 0 when model.sglang.draft_mode=none");
+        }
+    } else if (draftMode == "packed_mtp") {
+        if (cfg.sglang.draftLayers == 0 || cfg.sglang.draftLayers > spec.numNextnPredictLayers) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.sglang.draft_layers must be in [1, num_nextn_predict_layers]");
+        }
+    } else {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "unsupported model.sglang.draft_mode for deepseek-v4.1-flash: " +
+                                 cfg.sglang.draftMode);
     }
 
-    std::uint64_t kvPerTok = 0;
-    auto status =
-        ComputeSglangDsaMainKvBytesPerToken(spec, cfg.kvDtype, cfg.sglang.attnBackend, kvPerTok);
-    if (!status.ok()) { return status; }
+    const std::uint32_t headDim = spec.headDim > 0 ? spec.headDim : spec.kvLoraRank;
+    if (headDim == 0 || spec.indexHeadDim == 0 || spec.indexHeadDim % 32 != 0 ||
+        spec.compressRatios.size() != spec.numHiddenLayers || spec.kvSourceLayerIds.empty()) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "deepseek-v4.1-flash model-configs.json requires head_dim, index_head_dim, "
+            "compress_ratios, and kv_source_layer_ids");
+    }
 
-    std::uint64_t idxPerTok = 0;
-    status = ComputeSglangDsaIndexerBytesPerToken(spec, cfg.indexerDtype, idxPerTok);
-    if (!status.ok()) { return status; }
-
-    std::vector<LayerRange> ranges;
-    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
-    if (!status.ok()) { return status; }
-
-    // Identify distinct non-zero compression ratios in ascending order -> C1, C2, ...
+    // Group kv_source_layer_ids by distinct non-zero compress_ratio in ascending order
+    // (collect_sources_by_ratio: ratio 1 -> [20] (1 layer), ratio 2 -> [2, 8, 14] (3 layers)).
     std::vector<std::uint32_t> uniqueRatios;
-    for (const std::uint32_t r : spec.compressRatios) {
-        if (r > 0 && std::find(uniqueRatios.begin(), uniqueRatios.end(), r) == uniqueRatios.end()) {
+    for (const std::uint32_t layer : spec.kvSourceLayerIds) {
+        if (layer >= spec.numHiddenLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_id out of range in model-configs.json");
+        }
+        const std::uint32_t r = spec.compressRatios[layer];
+        if (r > 0 &&
+            std::find(uniqueRatios.begin(), uniqueRatios.end(), r) == uniqueRatios.end()) {
             uniqueRatios.push_back(r);
         }
     }
     std::sort(uniqueRatios.begin(), uniqueRatios.end());
 
-    const std::uint64_t kvSliceBytes = kvPerTok * cfg.blockSize;
-    const std::uint64_t idxSliceBytes = idxPerTok * cfg.blockSize;
+    // SGLang forces FP4 (68 B/compressed_slot for dim=128) for ratio 1/2 indexers.
+    const std::uint64_t fp4IdxPerSlot = static_cast<std::uint64_t>(spec.indexHeadDim / 2U) +
+                                        static_cast<std::uint64_t>(spec.indexHeadDim / 32U);
 
     outPlans.clear();
-    for (std::uint32_t ppRank = 0; ppRank < cfg.ppSize; ++ppRank) {
-        const LayerRange range = ranges[ppRank];
-        for (std::size_t idx = 0; idx < uniqueRatios.size(); ++idx) {
-            const std::uint32_t targetRatio = uniqueRatios[idx];
-            std::uint32_t layerCount = 0;
-            for (std::uint32_t layer = range.start; layer < range.end; ++layer) {
-                if (spec.compressRatios[layer] == targetRatio) { ++layerCount; }
-            }
-            if (layerCount == 0) { continue; }
-            const std::string prefix = "c" + std::to_string(idx + 1);
-            NamespaceSlicePlan kPlan;
-            kPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, prefix + "_k", ppRank);
-            kPlan.sliceLengths.assign(layerCount, kvSliceBytes);
-            outPlans.emplace_back(std::move(kPlan));
+    constexpr std::uint32_t kPpRank = 0U;
+    for (const std::uint32_t ratio : uniqueRatios) {
+        if (cfg.blockSize % ratio != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "model.block_size must be divisible by compress_ratio " +
+                                     std::to_string(ratio));
+        }
+        std::uint32_t sourceCount = 0;
+        for (const std::uint32_t layer : spec.kvSourceLayerIds) {
+            if (spec.compressRatios[layer] == ratio) { ++sourceCount; }
+        }
+        if (sourceCount == 0) { continue; }
 
-            NamespaceSlicePlan idxPlan;
-            idxPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, prefix + "_indexer", ppRank);
-            idxPlan.sliceLengths.assign(layerCount, idxSliceBytes);
-            outPlans.emplace_back(std::move(idxPlan));
-        }
+        const std::uint64_t compressedSlots = static_cast<std::uint64_t>(cfg.blockSize / ratio);
+        std::uint64_t kvSliceBytes = 0;
+        auto status = ComputeSglangDsv4PageBytes(headDim, cfg.kvDtype, cfg.sglang.attnBackend,
+                                                 compressedSlots, /*isCompressed=*/true,
+                                                 kvSliceBytes);
+        if (!status.ok()) { return status; }
 
-        std::uint32_t swaCount = 0;
-        for (std::uint32_t layer = range.start; layer < range.end; ++layer) {
-            if (spec.compressRatios[layer] == 0) { ++swaCount; }
-        }
-        if (swaCount > 0) {
-            NamespaceSlicePlan swaPlan;
-            swaPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", ppRank);
-            swaPlan.sliceLengths.assign(swaCount, kvSliceBytes);
-            outPlans.emplace_back(std::move(swaPlan));
-        }
+        const std::string poolPrefix = "deepseek_v4_c" + std::to_string(ratio);
+        NamespaceSlicePlan kvPlan;
+        kvPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, poolPrefix, kPpRank);
+        kvPlan.sliceLengths.assign(sourceCount, kvSliceBytes);
+        outPlans.emplace_back(std::move(kvPlan));
+
+        NamespaceSlicePlan idxPlan;
+        idxPlan.namespaceName =
+            FormatNamespaceName(cfg.baseKvns, poolPrefix + "_indexer", kPpRank);
+        idxPlan.sliceLengths.assign(sourceCount, compressedSlots * fp4IdxPerSlot);
+        outPlans.emplace_back(std::move(idxPlan));
+    }
+
+    // SWA pool: ALL num_hidden_layers target layers (40) + optional packed DSpark draft layers (3).
+    // Omitted completely when --enable-encoder-swa-bounded-replay (model.swa_bounded_replay=true).
+    if (!cfg.swaBoundedReplay) {
+        std::uint64_t swaSliceBytes = 0;
+        auto status = ComputeSglangDsv4PageBytes(headDim, cfg.kvDtype, cfg.sglang.attnBackend,
+                                                 cfg.blockSize, /*isCompressed=*/false,
+                                                 swaSliceBytes);
+        if (!status.ok()) { return status; }
+
+        const std::uint32_t draftSwaLayers =
+            (draftMode == "packed_mtp") ? cfg.sglang.draftLayers : 0U;
+        NamespaceSlicePlan swaPlan;
+        swaPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", kPpRank);
+        swaPlan.sliceLengths.assign(spec.numHiddenLayers + draftSwaLayers, swaSliceBytes);
+        outPlans.emplace_back(std::move(swaPlan));
     }
     return Status::OK();
 }
@@ -750,6 +976,13 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         }
         return Status::OK();
     }
+    if (key == "model.swa_bounded_replay") {
+        if (!ParseStrictBool(val, modelConfig.swaBoundedReplay)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "invalid model.swa_bounded_replay: " + val);
+        }
+        return Status::OK();
+    }
 
     // vLLM-Ascend exclusive model.vllm.* keys.
     if (key == "model.vllm.use_layerwise") {
@@ -763,6 +996,20 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         modelConfig.vllm.hardwareProfile = val;
         return Status::OK();
     }
+    if (key == "model.vllm.mtp_layers") {
+        if (!ParseStrictUint32(val, modelConfig.vllm.mtpLayers)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "invalid model.vllm.mtp_layers: " + val);
+        }
+        return Status::OK();
+    }
+    if (key == "model.vllm.kvpp_size") {
+        if (!ParseStrictUint32(val, modelConfig.vllm.kvppSize) || modelConfig.vllm.kvppSize == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "invalid model.vllm.kvpp_size: " + val);
+        }
+        return Status::OK();
+    }
     if (key == "model.vllm.layerwise_max_transfer_bytes") {
         if (!ParseStrictUint64(val, modelConfig.vllm.layerwiseMaxTransferBytes)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -774,6 +1021,13 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         if (!ParseStrictBool(val, modelConfig.vllm.mainKvStrideSplit)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.main_kv_stride_split: " + val);
+        }
+        return Status::OK();
+    }
+    if (key == "model.vllm.indexer_stride_split") {
+        if (!ParseStrictBool(val, modelConfig.vllm.indexerStrideSplit)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "invalid model.vllm.indexer_stride_split: " + val);
         }
         return Status::OK();
     }
