@@ -24,6 +24,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,7 +38,7 @@ namespace kv {
 struct EngineCapabilitySpec {
     bool supportsLayerwise{false};
     bool supportsDirectLinker{false};
-    std::uint32_t indexerActiveLayers{0};
+    // Explicit physical layer indices owning an active indexer (empty means all layers active).
     std::vector<std::uint32_t> indexerLayerIndices;
 };
 
@@ -46,6 +47,7 @@ struct ModelGeometrySpec {
     std::string name;
     std::string arch;  // Explicit KV architecture family, e.g. "dsa" / "dsv4"
     std::uint32_t numHiddenLayers{0};
+    std::uint32_t numNextnPredictLayers{0};
     std::uint32_t kvLoraRank{0};
     std::uint32_t qkRopeHeadDim{0};
     std::uint32_t indexHeadDim{0};
@@ -53,6 +55,9 @@ struct ModelGeometrySpec {
     std::uint32_t headDim{0};
     std::uint32_t slidingWindow{0};
     std::vector<std::uint32_t> compressRatios;
+    std::vector<std::uint32_t> kvSourceLayerIds;
+    std::vector<std::uint32_t> indexSourceLayerIds;
+    std::optional<std::uint32_t> candidateSourceLayerId;
     std::unordered_map<std::string, EngineCapabilitySpec> engines;
 };
 

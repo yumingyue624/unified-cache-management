@@ -31,6 +31,7 @@
 #include <limits>
 #include <sstream>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 #if defined(__linux__) || defined(__unix__)
@@ -290,7 +291,8 @@ Status ExtractOptionalUint32Array(const std::unordered_map<std::string, JsonValu
 }
 
 Status ParseEngineCapability(const std::string& modelName, const std::string& engineName,
-                             const JsonValue& node, EngineCapabilitySpec& outSpec)
+                             std::uint32_t numHiddenLayers, const JsonValue& node,
+                             EngineCapabilitySpec& outSpec)
 {
     if (node.type != JsonValue::Type::OBJECT) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -304,12 +306,23 @@ Status ParseEngineCapability(const std::string& modelName, const std::string& en
     status = ExtractOptionalBool(node.objectVal, "supports_direct_linker",
                                  outSpec.supportsDirectLinker);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "indexer_active_layers",
-                                   outSpec.indexerActiveLayers);
-    if (!status.ok()) { return status; }
     status = ExtractOptionalUint32Array(node.objectVal, "indexer_layer_indices",
-                                        outSpec.indexerLayerIndices);
+                                         outSpec.indexerLayerIndices);
     if (!status.ok()) { return status; }
+    std::unordered_set<std::uint32_t> seen;
+    seen.reserve(outSpec.indexerLayerIndices.size());
+    for (const std::uint32_t layer : outSpec.indexerLayerIndices) {
+        if (layer >= numHiddenLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "indexer_layer_indices contains out-of-range layer " +
+                                     std::to_string(layer) + " for model '" + modelName + "'");
+        }
+        if (!seen.insert(layer).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "indexer_layer_indices contains duplicate layer " +
+                                     std::to_string(layer) + " for model '" + modelName + "'");
+        }
+    }
     return Status::OK();
 }
 
@@ -338,6 +351,9 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model '" + rawName + "' requires num_hidden_layers > 0");
     }
+    status = ExtractOptionalUint32(node.objectVal, "num_nextn_predict_layers",
+                                   outSpec.numNextnPredictLayers);
+    if (!status.ok()) { return status; }
     status = ExtractOptionalUint32(node.objectVal, "kv_lora_rank", outSpec.kvLoraRank);
     if (!status.ok()) { return status; }
     status = ExtractOptionalUint32(node.objectVal, "qk_rope_head_dim", outSpec.qkRopeHeadDim);
@@ -353,6 +369,24 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     if (!status.ok()) { return status; }
     status = ExtractOptionalUint32Array(node.objectVal, "compress_ratios", outSpec.compressRatios);
     if (!status.ok()) { return status; }
+    status =
+        ExtractOptionalUint32Array(node.objectVal, "kv_source_layer_ids", outSpec.kvSourceLayerIds);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32Array(node.objectVal, "index_source_layer_ids",
+                                        outSpec.indexSourceLayerIds);
+    if (!status.ok()) { return status; }
+    if (node.objectVal.find("candidate_source_layer_id") != node.objectVal.end()) {
+        std::uint32_t candidateLayer = 0;
+        status =
+            ExtractOptionalUint32(node.objectVal, "candidate_source_layer_id", candidateLayer);
+        if (!status.ok()) { return status; }
+        if (candidateLayer >= outSpec.numHiddenLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "candidate_source_layer_id out of range for model '" + rawName +
+                                     "'");
+        }
+        outSpec.candidateSourceLayerId = candidateLayer;
+    }
 
     const auto enginesIt = node.objectVal.find("engines");
     if (enginesIt == node.objectVal.end() || enginesIt->second.type != JsonValue::Type::OBJECT ||
@@ -362,7 +396,8 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     }
     for (const auto& [engineKey, engineNode] : enginesIt->second.objectVal) {
         EngineCapabilitySpec engineSpec;
-        status = ParseEngineCapability(rawName, engineKey, engineNode, engineSpec);
+        status = ParseEngineCapability(rawName, engineKey, outSpec.numHiddenLayers, engineNode,
+                                       engineSpec);
         if (!status.ok()) { return status; }
         const std::string normalizedKey = AsciiToLower(engineKey);
         if (!outSpec.engines.emplace(normalizedKey, std::move(engineSpec)).second) {
