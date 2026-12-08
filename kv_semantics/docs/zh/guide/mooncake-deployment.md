@@ -88,7 +88,7 @@ cmake -S "$SDK_SRC" -B "$SDK_BUILD" -G Ninja \
   -DBUILD_KV_CLIENT_PROVIDER_AICPU=OFF \
   -DBUILD_KV_CLIENT_PROVIDER_AIV=OFF \
   -DBUILD_UNIT_TESTS=OFF
-cmake --build "$SDK_BUILD" --target kv_client --parallel 8
+cmake --build "$SDK_BUILD" --target kv_client kv_ns_size_tool --parallel 8
 ```
 
 Mooncake 接入 KVClient 需要开启 `STORE_USE_KVCLIENT=ON`，并指定 `KVCLIENT_INCLUDE_DIR` 与 `KVCLIENT_LIBRARY`。以下为使用 C++ Store 与 Ascend Direct 的编译示例；若已有部署启用了其他传输后端或元数据服务，可沿用原有构建选项并补齐上述配置（以及 `-DBUILD_SHARED_LIBS=ON`），各选项及依赖要求详见 [Mooncake 源码构建文档](https://github.com/nrj868/Mooncake/blob/develop/docs/source/getting_started/build.md)：
@@ -129,6 +129,7 @@ artifacts=(
   "$SDK_BUILD/src/libkv_client.so"
   "$SDK_BUILD/src/libkv_transport.so"
   "$SDK_BUILD/src/libkv_layout.so"
+  "$SDK_BUILD/src/kv_ns_size_tool"
   "$SDK_BUILD/metrics/libkv_metrics.so"
 )
 
@@ -136,8 +137,9 @@ artifacts=(
   set -e
   for artifact in "${artifacts[@]}"; do test -r "$artifact"; done
   test -r "$SDK_SRC/config/model-configs.json"
+  test -r "$SDK_SRC/scripts/cal_ns_sizes.sh"
   install -d "$MC_PY_DIR/store" "$MC_PY_DIR/config"
-  install -m 755 "${artifacts[@]}" "$MC_PY_DIR/"
+  install -m 755 "${artifacts[@]}" "$SDK_SRC/scripts/cal_ns_sizes.sh" "$MC_PY_DIR/"
   install -m 644 "$SDK_SRC/config/model-configs.json" "$MC_PY_DIR/config/"
   install -m 644 "$MC_SRC/python/mooncake/"{__init__,buffer_pool}.py "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/store/__init__.py" "$MC_PY_DIR/store/"
