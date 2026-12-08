@@ -509,7 +509,23 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[4].offsetMap.size(), 40U);
     EXPECT_EQ(ordered[4].valueSizeBytes, 6000384U);
 
-    // 6) SGLang V41 (auto FP4 compressed) & V41_FP8 (FP8 compressed) + swa_bounded_replay=true.
+    // 6) SGLang V41 / V41_FP4 / V41_FP4_NEW / V41_FP8:
+    //    Main SWA pool is ALWAYS V41/V41_NEW (528 B/tok -> 40 * 135,168 = 5,406,720 B);
+    //    never shrunk to FP4 (288 B/tok) even when kv_dtype=v41_fp4/v41_fp4_new.
+    for (const char* fp4CompressedDtype : {"v41", "v41_new", "v41_fp4", "v41_fp4_new"}) {
+        sglangCfg.kvDtype = fp4CompressedDtype;
+        sglangCfg.sglang.swaBoundedReplay = false;
+        ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes,
+                                        mapsByGnsid, &ordered)
+                        .ok())
+            << fp4CompressedDtype;
+        ASSERT_EQ(ordered.size(), 5U) << fp4CompressedDtype;
+        EXPECT_EQ(ordered[0].valueSizeBytes, 73728U) << fp4CompressedDtype;       // C1 (256 * 288)
+        EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 36864U) << fp4CompressedDtype;  // C2 (128 * 288)
+        EXPECT_EQ(ordered[4].namespaceName, "tenant-a_swa_pp0") << fp4CompressedDtype;
+        EXPECT_EQ(ordered[4].valueSizeBytes, 40U * 135168U) << fp4CompressedDtype;  // 5,406,720 B
+    }
+
     sglangCfg.kvDtype = "v41";
     sglangCfg.sglang.swaBoundedReplay = true;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes,
@@ -520,11 +536,14 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 36864U);  // V41_FP4 C2 (128 slots)
 
     sglangCfg.kvDtype = "v41_fp8";
+    sglangCfg.sglang.swaBoundedReplay = false;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes,
                                     mapsByGnsid, &ordered)
                     .ok());
+    ASSERT_EQ(ordered.size(), 5U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 135168U);      // V41 FP8 C1 (256 * 528 = 135,168)
     EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 67584U);  // V41 FP8 C2 (128 * 528 = 67,584)
+    EXPECT_EQ(ordered[4].valueSizeBytes, 40U * 135168U);  // V41 FP8 SWA (5,406,720 B)
 
     // 7) SGLang CUDA DSV4.1 enforces page_size=256, fp4-only low-ratio indexers, and rejects
     //    unsupported NPU/BF16 dtypes & PP>1.
