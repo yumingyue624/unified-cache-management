@@ -30,11 +30,6 @@
 
 namespace kv {
 
-std::uint32_t HashNamespace(std::string_view kvns)
-{
-    return XXH32(kvns.data(), kvns.size(), HASH_SEED_VALUE);
-}
-
 namespace {
 
 Status ParseRank(std::string_view value, std::uint32_t& rank)
@@ -158,9 +153,9 @@ Status KeyResolver::Resolve(const CacheKey& input, std::string_view baseKvns,
         ParsedKey parsed;
         auto status = ParseEngineKey(*input.TryGetStringKey(), parsed);
         if (!status.ok()) { return status; }
-        std::string kvns(baseKvns);
-        if (parsed.component) { kvns += "_" + *parsed.component; }
-        if (parsed.ppRank) { kvns += "_pp" + std::to_string(*parsed.ppRank); }
+        const std::optional<std::string_view> component =
+            parsed.component ? std::optional<std::string_view>(*parsed.component) : std::nullopt;
+        const std::string kvns = FormatNamespaceName(baseKvns, component, parsed.ppRank);
         auto hash = XXH64(parsed.identity.data(), parsed.identity.size(), HASH_SEED_VALUE);
         for (auto& byte : resolvedKey.keyBytes) {
             byte = static_cast<std::byte>(hash & 0xff);

@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "kv_offset_map.h"
 #include "logger.h"
 #include "parser_common.h"
 #include "status_utils.h"
@@ -149,6 +150,7 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
     config = KvClientConfig{};
     std::unordered_map<NodeId, NodeInfo> asuInfos;
     std::vector<std::pair<std::string, std::string>> transportFields;
+    ModelConfigParseTracker modelConfigTracker;
     std::string line;
     while (std::getline(configFile, line)) {
         line = TrimConfigValue(line);
@@ -257,6 +259,11 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 config.transportConfigs.emplace_back(std::move(transportConfig));
             }
         } else {
+            bool modelHandled = false;
+            auto modelStatus = TryParseModelConfigKey(key, value, config.modelConfig,
+                                                      modelConfigTracker, modelHandled);
+            if (!modelStatus.ok()) { return modelStatus; }
+            if (modelHandled) { continue; }
             NodeId nodeId{0};
             std::string attrKey;
             if (TryParseAsuInfoKey(key, nodeId)) {
@@ -266,6 +273,10 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
             }
         }
     }
+
+    auto modelValidation = ValidateParsedModelConfig(config.keyResolution.engine,
+                                                     config.modelConfig, modelConfigTracker);
+    if (!modelValidation.ok()) { return modelValidation; }
 
     for (auto& transportConfig : config.transportConfigs) {
         transportConfig.timeoutMs = config.timeoutMs;

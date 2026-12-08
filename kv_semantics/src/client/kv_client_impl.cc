@@ -127,6 +127,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
     valueSizesByGnsid_.clear();
+    offsetMapsByGnsid_.clear();
     for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
         auto [it, inserted] = valueSizesByGnsid_.emplace(HashNamespace(namespaceName), bytes);
         if (!inserted && it->second != bytes) {
@@ -135,7 +136,23 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
-    auto offsetStatus = taskManager_.ConfigureOffsets(config, valueSizesByGnsid_);
+    if (config.modelConfig.Enabled()) {
+        auto layoutStatus = ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
+                                                config.offsetAlignmentBytes, offsetMapsByGnsid_);
+        if (!layoutStatus.ok()) { return layoutStatus; }
+        for (const auto& [gnsid, nsMap] : offsetMapsByGnsid_) {
+            auto [it, inserted] = valueSizesByGnsid_.emplace(gnsid, nsMap.valueSizeBytes);
+            if (!inserted && it->second != nsMap.valueSizeBytes) {
+                return Status::Error(
+                    StatusCode::INVALID_ARGUMENT,
+                    "configured namespace_value_sizes mismatches computed model layout size for '" +
+                        nsMap.namespaceName + "': configured=" + std::to_string(it->second) +
+                        " computed=" + std::to_string(nsMap.valueSizeBytes));
+            }
+        }
+    }
+    auto offsetStatus =
+        taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, &offsetMapsByGnsid_);
     if (!offsetStatus.ok()) { return offsetStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -215,6 +232,7 @@ Status KvClientImpl::Shutdown()
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
+        offsetMapsByGnsid_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }

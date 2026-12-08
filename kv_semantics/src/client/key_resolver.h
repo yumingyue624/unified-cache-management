@@ -28,10 +28,9 @@
 #include <string>
 #include <string_view>
 #include "kv_types.h"
+#include "namespace_utils.h"
 
 namespace kv {
-
-std::uint32_t HashNamespace(std::string_view kvns);
 
 // Internal storage identity, normalized before routing.
 struct ResolvedCacheKey {

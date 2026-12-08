@@ -2,7 +2,37 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(common/runtime)
 
+set(KV_LAYOUT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/namespace_utils.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
+)
+add_library(kv_layout SHARED ${KV_LAYOUT_SOURCES})
+target_include_directories(kv_layout
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
+)
+target_compile_definitions(kv_layout PRIVATE
+    KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json"
+)
+target_link_libraries(kv_layout PRIVATE ${CMAKE_DL_LIBS})
+set_target_properties(kv_layout PROPERTIES INSTALL_RPATH "$ORIGIN")
+
+add_executable(kv_ns_size_tool ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc)
+target_link_libraries(kv_ns_size_tool PRIVATE kv_layout)
+set_target_properties(kv_ns_size_tool PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
+
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
+list(REMOVE_ITEM KV_COMMON_SOURCES
+    ${KV_LAYOUT_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc
+)
 file(GLOB KV_TRANSPORT_SOURCES CONFIGURE_DEPENDS
     trans/*.cc
     trans/buffer/*.cc
@@ -35,7 +65,7 @@ target_include_directories(kv_transport
 target_compile_definitions(kv_transport PRIVATE SPDLOG_FMT_EXTERNAL)
 target_link_libraries(kv_transport
     PUBLIC
-        pthread fmt spdlog zlibstatic kv_metrics
+        kv_layout pthread fmt spdlog zlibstatic kv_metrics
     PRIVATE
         kv_buffer_runtime
 )
@@ -132,12 +162,22 @@ target_include_directories(kv_client
         ${CMAKE_CURRENT_SOURCE_DIR}/client
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
-target_link_libraries(kv_client PUBLIC kv_transport pthread)
+target_link_libraries(kv_client PUBLIC kv_layout kv_transport pthread)
 target_link_libraries(kv_client PRIVATE kv_metrics)
 target_compile_definitions(kv_client PRIVATE SPDLOG_FMT_EXTERNAL)
 
 set(INSTALL_REL_PATH "kv_semantics/src")
 set_target_properties(kv_client PROPERTIES INSTALL_RPATH "$ORIGIN")
 set_target_properties(kv_transport PROPERTIES INSTALL_RPATH "$ORIGIN")
-install(TARGETS kv_client kv_transport LIBRARY DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
-install(TARGETS kv_client kv_transport LIBRARY DESTINATION ucm/store/asu COMPONENT ucm)
+install(TARGETS kv_client kv_transport kv_layout LIBRARY DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
+install(TARGETS kv_client kv_transport kv_layout LIBRARY DESTINATION ucm/store/asu COMPONENT ucm)
+install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
+install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ucm/store/asu COMPONENT ucm)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
+        DESTINATION kv_semantics/config COMPONENT ucm)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
+        DESTINATION ucm/store/asu/config COMPONENT ucm)
+install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
+        DESTINATION kv_semantics/scripts COMPONENT ucm)
+install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
+        DESTINATION ucm/store/asu COMPONENT ucm)

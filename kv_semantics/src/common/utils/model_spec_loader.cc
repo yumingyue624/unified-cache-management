@@ -1,0 +1,494 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ * */
+#include "model_spec_loader.h"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <string_view>
+#include <utility>
+
+#if defined(__linux__) || defined(__unix__)
+#include <dlfcn.h>
+#endif
+
+namespace kv {
+namespace {
+
+std::string AsciiToLower(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return value;
+}
+
+// Self-contained minimal JSON AST for model-configs.json (zero external dependencies).
+struct JsonValue {
+    enum class Type { NULL_VALUE, BOOL, UINT, STRING, ARRAY, OBJECT };
+
+    Type type{Type::NULL_VALUE};
+    bool boolVal{false};
+    std::uint64_t uintVal{0};
+    std::string strVal;
+    std::vector<JsonValue> arrayVal;
+    std::unordered_map<std::string, JsonValue> objectVal;
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(std::string_view input) : input_(input) {}
+
+    Status Parse(JsonValue& out)
+    {
+        SkipWhitespace();
+        auto status = ParseValue(out);
+        if (!status.ok()) { return status; }
+        SkipWhitespace();
+        if (pos_ != input_.size()) {
+            return Error("unexpected trailing characters in JSON");
+        }
+        return Status::OK();
+    }
+
+private:
+    Status Error(const std::string& detail) const
+    {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model-configs.json parse error at offset " + std::to_string(pos_) +
+                                 ": " + detail);
+    }
+
+    void SkipWhitespace()
+    {
+        while (pos_ < input_.size() &&
+               std::isspace(static_cast<unsigned char>(input_[pos_])) != 0) {
+            ++pos_;
+        }
+    }
+
+    bool Consume(char expected)
+    {
+        if (pos_ < input_.size() && input_[pos_] == expected) {
+            ++pos_;
+            return true;
+        }
+        return false;
+    }
+
+    Status ParseValue(JsonValue& out)
+    {
+        SkipWhitespace();
+        if (pos_ >= input_.size()) { return Error("unexpected end of input"); }
+        const char ch = input_[pos_];
+        if (ch == '{') { return ParseObject(out); }
+        if (ch == '[') { return ParseArray(out); }
+        if (ch == '"') {
+            out = JsonValue{};
+            out.type = JsonValue::Type::STRING;
+            return ParseString(out.strVal);
+        }
+        if (ch == 't' && input_.substr(pos_, 4) == "true") {
+            pos_ += 4;
+            out = JsonValue{};
+            out.type = JsonValue::Type::BOOL;
+            out.boolVal = true;
+            return Status::OK();
+        }
+        if (ch == 'f' && input_.substr(pos_, 5) == "false") {
+            pos_ += 5;
+            out = JsonValue{};
+            out.type = JsonValue::Type::BOOL;
+            out.boolVal = false;
+            return Status::OK();
+        }
+        if (ch == 'n' && input_.substr(pos_, 4) == "null") {
+            pos_ += 4;
+            out = JsonValue{};
+            out.type = JsonValue::Type::NULL_VALUE;
+            return Status::OK();
+        }
+        if (std::isdigit(static_cast<unsigned char>(ch)) != 0) {
+            return ParseUint(out);
+        }
+        return Error(std::string("unexpected token starting with '") + ch + "'");
+    }
+
+    Status ParseString(std::string& out)
+    {
+        if (!Consume('"')) { return Error("expected '\"'"); }
+        out.clear();
+        while (pos_ < input_.size()) {
+            const char ch = input_[pos_++];
+            if (ch == '"') { return Status::OK(); }
+            if (ch == '\\') {
+                if (pos_ >= input_.size()) { return Error("unterminated escape sequence"); }
+                const char esc = input_[pos_++];
+                switch (esc) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    default: return Error("unsupported escape sequence");
+                }
+                continue;
+            }
+            out.push_back(ch);
+        }
+        return Error("unterminated string literal");
+    }
+
+    Status ParseUint(JsonValue& out)
+    {
+        const std::size_t start = pos_;
+        while (pos_ < input_.size() &&
+               std::isdigit(static_cast<unsigned char>(input_[pos_])) != 0) {
+            ++pos_;
+        }
+        if (pos_ == start) { return Error("expected unsigned integer"); }
+        if (pos_ < input_.size() && (input_[pos_] == '.' || input_[pos_] == 'e' ||
+                                     input_[pos_] == 'E')) {
+            return Error("floating-point values are not supported in model-configs.json");
+        }
+        std::uint64_t parsed = 0;
+        const auto* beginPtr = input_.data() + start;
+        const auto* endPtr = input_.data() + pos_;
+        const auto [rest, err] = std::from_chars(beginPtr, endPtr, parsed);
+        if (err != std::errc{} || rest != endPtr) {
+            return Error("integer out of range");
+        }
+        out = JsonValue{};
+        out.type = JsonValue::Type::UINT;
+        out.uintVal = parsed;
+        return Status::OK();
+    }
+
+    Status ParseArray(JsonValue& out)
+    {
+        if (!Consume('[')) { return Error("expected '['"); }
+        out = JsonValue{};
+        out.type = JsonValue::Type::ARRAY;
+        SkipWhitespace();
+        if (Consume(']')) { return Status::OK(); }
+        while (true) {
+            JsonValue elem;
+            auto status = ParseValue(elem);
+            if (!status.ok()) { return status; }
+            out.arrayVal.emplace_back(std::move(elem));
+            SkipWhitespace();
+            if (Consume(']')) { return Status::OK(); }
+            if (!Consume(',')) { return Error("expected ',' or ']' in array"); }
+        }
+    }
+
+    Status ParseObject(JsonValue& out)
+    {
+        if (!Consume('{')) { return Error("expected '{'"); }
+        out = JsonValue{};
+        out.type = JsonValue::Type::OBJECT;
+        SkipWhitespace();
+        if (Consume('}')) { return Status::OK(); }
+        while (true) {
+            SkipWhitespace();
+            std::string key;
+            auto status = ParseString(key);
+            if (!status.ok()) { return status; }
+            SkipWhitespace();
+            if (!Consume(':')) { return Error("expected ':' after object key"); }
+            JsonValue val;
+            status = ParseValue(val);
+            if (!status.ok()) { return status; }
+            if (!out.objectVal.emplace(std::move(key), std::move(val)).second) {
+                return Error("duplicate object key");
+            }
+            SkipWhitespace();
+            if (Consume('}')) { return Status::OK(); }
+            if (!Consume(',')) { return Error("expected ',' or '}' in object"); }
+        }
+    }
+
+    std::string_view input_;
+    std::size_t pos_{0};
+};
+
+Status ExtractOptionalUint32(const std::unordered_map<std::string, JsonValue>& obj,
+                             const std::string& key, std::uint32_t& out)
+{
+    const auto it = obj.find(key);
+    if (it == obj.end()) { return Status::OK(); }
+    if (it->second.type != JsonValue::Type::UINT ||
+        it->second.uintVal > std::numeric_limits<std::uint32_t>::max()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "field '" + key + "' must be a uint32 in model-configs.json");
+    }
+    out = static_cast<std::uint32_t>(it->second.uintVal);
+    return Status::OK();
+}
+
+Status ExtractOptionalUint32Array(const std::unordered_map<std::string, JsonValue>& obj,
+                                  const std::string& key, std::vector<std::uint32_t>& out)
+{
+    const auto it = obj.find(key);
+    if (it == obj.end()) { return Status::OK(); }
+    if (it->second.type != JsonValue::Type::ARRAY) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "field '" + key + "' must be a uint32 array in model-configs.json");
+    }
+    out.clear();
+    out.reserve(it->second.arrayVal.size());
+    for (const auto& elem : it->second.arrayVal) {
+        if (elem.type != JsonValue::Type::UINT ||
+            elem.uintVal > std::numeric_limits<std::uint32_t>::max()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "array '" + key + "' contains non-uint32 element");
+        }
+        out.push_back(static_cast<std::uint32_t>(elem.uintVal));
+    }
+    return Status::OK();
+}
+
+Status ParsePathRule(const std::string& modelName, const std::string& pathKey,
+                     const JsonValue& node, ModelPathRule& outRule)
+{
+    if (node.type != JsonValue::Type::OBJECT) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "path entry '" + pathKey + "' for model '" + modelName +
+                                 "' must be an object");
+    }
+    const auto ruleIt = node.objectVal.find("rule");
+    if (ruleIt == node.objectVal.end() || ruleIt->second.type != JsonValue::Type::STRING ||
+        ruleIt->second.strVal.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "path entry '" + pathKey + "' for model '" + modelName +
+                                 "' requires a non-empty string 'rule'");
+    }
+    outRule = ModelPathRule{};
+    outRule.rule = ruleIt->second.strVal;
+
+    auto status =
+        ExtractOptionalUint32(node.objectVal, "indexer_active_layers", outRule.indexerActiveLayers);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32Array(node.objectVal, "indexer_layer_indices",
+                                        outRule.indexerLayerIndices);
+    if (!status.ok()) { return status; }
+    return Status::OK();
+}
+
+Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
+                       ModelGeometrySpec& outSpec)
+{
+    if (node.type != JsonValue::Type::OBJECT) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model entry '" + rawName + "' must be a JSON object");
+    }
+    outSpec = ModelGeometrySpec{};
+    outSpec.name = AsciiToLower(rawName);
+
+    auto status =
+        ExtractOptionalUint32(node.objectVal, "num_hidden_layers", outSpec.numHiddenLayers);
+    if (!status.ok()) { return status; }
+    if (outSpec.numHiddenLayers == 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model '" + rawName + "' requires num_hidden_layers > 0");
+    }
+    status = ExtractOptionalUint32(node.objectVal, "kv_lora_rank", outSpec.kvLoraRank);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "qk_rope_head_dim", outSpec.qkRopeHeadDim);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "index_head_dim", outSpec.indexHeadDim);
+    if (!status.ok()) { return status; }
+    status =
+        ExtractOptionalUint32(node.objectVal, "num_key_value_heads", outSpec.numKeyValueHeads);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "head_dim", outSpec.headDim);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "sliding_window", outSpec.slidingWindow);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32Array(node.objectVal, "compress_ratios", outSpec.compressRatios);
+    if (!status.ok()) { return status; }
+
+    const auto pathsIt = node.objectVal.find("paths");
+    if (pathsIt == node.objectVal.end() || pathsIt->second.type != JsonValue::Type::OBJECT ||
+        pathsIt->second.objectVal.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model '" + rawName + "' must declare a non-empty 'paths' object");
+    }
+    for (const auto& [pathKey, pathNode] : pathsIt->second.objectVal) {
+        ModelPathRule rule;
+        status = ParsePathRule(rawName, pathKey, pathNode, rule);
+        if (!status.ok()) { return status; }
+        const std::string normalizedKey = AsciiToLower(pathKey);
+        if (!outSpec.paths.emplace(normalizedKey, std::move(rule)).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "duplicate path key '" + pathKey + "' for model '" + rawName +
+                                     "'");
+        }
+    }
+    return Status::OK();
+}
+
+Status BuildTransportPathKey(InferenceEngine engine, const KvModelConfig& modelConfig,
+                             std::string& outPathKey)
+{
+    switch (engine) {
+        case InferenceEngine::VLLM_ASCEND:
+            outPathKey = modelConfig.vllm.useLayerwise ? "vllm_ascend:layerwise"
+                                                       : "vllm_ascend:bulk";
+            return Status::OK();
+        case InferenceEngine::SGLANG:
+            if (!modelConfig.sglang.useDirectLinker) {
+                return Status::Error(
+                    StatusCode::UNSUPPORTED,
+                    "sglang model offset mapping requires model.sglang.use_direct_linker=true");
+            }
+            outPathKey = "sglang:direct_linker";
+            return Status::OK();
+        default:
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model offset mapping requires inference.engine=vllm_ascend or sglang");
+    }
+}
+
+}  // namespace
+
+Status ResolveDefaultModelConfigsPath(std::string& outPath)
+{
+    namespace fs = std::filesystem;
+    std::vector<fs::path> candidates;
+
+#if defined(__linux__) || defined(__unix__)
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&ResolveDefaultModelConfigsPath), &info) != 0 &&
+        info.dli_fname != nullptr && info.dli_fname[0] != '\0') {
+        const fs::path libDir = fs::path(info.dli_fname).parent_path();
+        candidates.push_back(libDir / "config" / "model-configs.json");
+        candidates.push_back(libDir / ".." / "config" / "model-configs.json");
+        candidates.push_back(libDir / ".." / ".." / "kv_semantics" / "config" /
+                             "model-configs.json");
+    }
+#endif
+
+#ifdef KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH
+    candidates.emplace_back(KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH);
+#endif
+
+    for (const auto& candidate : candidates) {
+        std::error_code ec;
+        if (fs::is_regular_file(candidate, ec) && !ec) {
+            const fs::path canonical = fs::weakly_canonical(candidate, ec);
+            outPath = ec ? candidate.string() : canonical.string();
+            return Status::OK();
+        }
+    }
+
+    return Status::Error(StatusCode::NOT_FOUND,
+                         "packaged config/model-configs.json not found relative to libkv_layout");
+}
+
+Status LoadModelSpecsFromFile(const std::string& filePath, ModelSpecRegistry& registry)
+{
+    std::ifstream file(filePath);
+    if (!file.is_open()) {
+        return Status::Error(StatusCode::NOT_FOUND,
+                             "failed to open model specs file: " + filePath);
+    }
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    const std::string content = buffer.str();
+
+    JsonValue root;
+    JsonParser parser(content);
+    auto status = parser.Parse(root);
+    if (!status.ok()) { return status; }
+    if (root.type != JsonValue::Type::OBJECT) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model-configs.json root must be a JSON object");
+    }
+
+    ModelSpecRegistry parsed;
+    for (const auto& [modelName, modelNode] : root.objectVal) {
+        ModelGeometrySpec spec;
+        status = ParseModelEntry(modelName, modelNode, spec);
+        if (!status.ok()) { return status; }
+        if (!parsed.emplace(spec.name, std::move(spec)).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "duplicate model name in model-configs.json: " + modelName);
+        }
+    }
+    registry = std::move(parsed);
+    return Status::OK();
+}
+
+Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
+                        ModelGeometrySpec& outSpec, ModelPathRule& outRule,
+                        const std::string& specsFileOverride)
+{
+    if (!modelConfig.Enabled()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.name is required");
+    }
+
+    std::string pathKey;
+    auto status = BuildTransportPathKey(engine, modelConfig, pathKey);
+    if (!status.ok()) { return status; }
+
+    std::string specsPath = specsFileOverride;
+    if (specsPath.empty()) {
+        status = ResolveDefaultModelConfigsPath(specsPath);
+        if (!status.ok()) { return status; }
+    }
+
+    ModelSpecRegistry registry;
+    status = LoadModelSpecsFromFile(specsPath, registry);
+    if (!status.ok()) { return status; }
+
+    const std::string normalizedName = AsciiToLower(modelConfig.name);
+    const auto specIt = registry.find(normalizedName);
+    if (specIt == registry.end()) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "model '" + modelConfig.name +
+                                 "' is not in the whitelisted config/model-configs.json");
+    }
+
+    const auto pathIt = specIt->second.paths.find(pathKey);
+    if (pathIt == specIt->second.paths.end()) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "transport path '" + pathKey + "' is not supported for model '" +
+                                 modelConfig.name + "'");
+    }
+
+    outSpec = specIt->second;
+    outRule = pathIt->second;
+    return Status::OK();
+}
+
+}  // namespace kv
