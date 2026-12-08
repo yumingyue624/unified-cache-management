@@ -175,8 +175,8 @@ private:
             ++pos_;
         }
         if (pos_ == start) { return Error("expected unsigned integer"); }
-        if (pos_ < input_.size() && (input_[pos_] == '.' || input_[pos_] == 'e' ||
-                                     input_[pos_] == 'E')) {
+        if (pos_ < input_.size() &&
+            (input_[pos_] == '.' || input_[pos_] == 'e' || input_[pos_] == 'E')) {
             return Error("floating-point values are not supported in model-configs.json");
         }
         std::uint64_t parsed = 0;
@@ -240,6 +240,19 @@ private:
     std::size_t pos_{0};
 };
 
+Status ExtractOptionalBool(const std::unordered_map<std::string, JsonValue>& obj,
+                           const std::string& key, bool& out)
+{
+    const auto it = obj.find(key);
+    if (it == obj.end()) { return Status::OK(); }
+    if (it->second.type != JsonValue::Type::BOOL) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "field '" + key + "' must be a boolean in model-configs.json");
+    }
+    out = it->second.boolVal;
+    return Status::OK();
+}
+
 Status ExtractOptionalUint32(const std::unordered_map<std::string, JsonValue>& obj,
                              const std::string& key, std::uint32_t& out)
 {
@@ -276,29 +289,26 @@ Status ExtractOptionalUint32Array(const std::unordered_map<std::string, JsonValu
     return Status::OK();
 }
 
-Status ParsePathRule(const std::string& modelName, const std::string& pathKey,
-                     const JsonValue& node, ModelPathRule& outRule)
+Status ParseEngineCapability(const std::string& modelName, const std::string& engineName,
+                             const JsonValue& node, EngineCapabilitySpec& outSpec)
 {
     if (node.type != JsonValue::Type::OBJECT) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "path entry '" + pathKey + "' for model '" + modelName +
+                             "engine entry '" + engineName + "' for model '" + modelName +
                                  "' must be an object");
     }
-    const auto ruleIt = node.objectVal.find("rule");
-    if (ruleIt == node.objectVal.end() || ruleIt->second.type != JsonValue::Type::STRING ||
-        ruleIt->second.strVal.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "path entry '" + pathKey + "' for model '" + modelName +
-                                 "' requires a non-empty string 'rule'");
-    }
-    outRule = ModelPathRule{};
-    outRule.rule = ruleIt->second.strVal;
-
+    outSpec = EngineCapabilitySpec{};
     auto status =
-        ExtractOptionalUint32(node.objectVal, "indexer_active_layers", outRule.indexerActiveLayers);
+        ExtractOptionalBool(node.objectVal, "supports_layerwise", outSpec.supportsLayerwise);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalBool(node.objectVal, "supports_direct_linker",
+                                 outSpec.supportsDirectLinker);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "indexer_active_layers",
+                                   outSpec.indexerActiveLayers);
     if (!status.ok()) { return status; }
     status = ExtractOptionalUint32Array(node.objectVal, "indexer_layer_indices",
-                                        outRule.indexerLayerIndices);
+                                        outSpec.indexerLayerIndices);
     if (!status.ok()) { return status; }
     return Status::OK();
 }
@@ -312,6 +322,14 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     }
     outSpec = ModelGeometrySpec{};
     outSpec.name = AsciiToLower(rawName);
+
+    const auto archIt = node.objectVal.find("arch");
+    if (archIt == node.objectVal.end() || archIt->second.type != JsonValue::Type::STRING ||
+        archIt->second.strVal.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model '" + rawName + "' requires a non-empty string 'arch'");
+    }
+    outSpec.arch = AsciiToLower(archIt->second.strVal);
 
     auto status =
         ExtractOptionalUint32(node.objectVal, "num_hidden_layers", outSpec.numHiddenLayers);
@@ -336,47 +354,65 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     status = ExtractOptionalUint32Array(node.objectVal, "compress_ratios", outSpec.compressRatios);
     if (!status.ok()) { return status; }
 
-    const auto pathsIt = node.objectVal.find("paths");
-    if (pathsIt == node.objectVal.end() || pathsIt->second.type != JsonValue::Type::OBJECT ||
-        pathsIt->second.objectVal.empty()) {
+    const auto enginesIt = node.objectVal.find("engines");
+    if (enginesIt == node.objectVal.end() || enginesIt->second.type != JsonValue::Type::OBJECT ||
+        enginesIt->second.objectVal.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model '" + rawName + "' must declare a non-empty 'paths' object");
+                             "model '" + rawName + "' must declare a non-empty 'engines' object");
     }
-    for (const auto& [pathKey, pathNode] : pathsIt->second.objectVal) {
-        ModelPathRule rule;
-        status = ParsePathRule(rawName, pathKey, pathNode, rule);
+    for (const auto& [engineKey, engineNode] : enginesIt->second.objectVal) {
+        EngineCapabilitySpec engineSpec;
+        status = ParseEngineCapability(rawName, engineKey, engineNode, engineSpec);
         if (!status.ok()) { return status; }
-        const std::string normalizedKey = AsciiToLower(pathKey);
-        if (!outSpec.paths.emplace(normalizedKey, std::move(rule)).second) {
+        const std::string normalizedKey = AsciiToLower(engineKey);
+        if (!outSpec.engines.emplace(normalizedKey, std::move(engineSpec)).second) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "duplicate path key '" + pathKey + "' for model '" + rawName +
+                                 "duplicate engine key '" + engineKey + "' for model '" + rawName +
                                      "'");
         }
     }
     return Status::OK();
 }
 
-Status BuildTransportPathKey(InferenceEngine engine, const KvModelConfig& modelConfig,
-                             std::string& outPathKey)
+Status EngineToKey(InferenceEngine engine, std::string& outEngineKey)
 {
     switch (engine) {
-        case InferenceEngine::VLLM_ASCEND:
-            outPathKey = modelConfig.vllm.useLayerwise ? "vllm_ascend:layerwise"
-                                                       : "vllm_ascend:bulk";
-            return Status::OK();
-        case InferenceEngine::SGLANG:
-            if (!modelConfig.sglang.useDirectLinker) {
-                return Status::Error(
-                    StatusCode::UNSUPPORTED,
-                    "sglang model offset mapping requires model.sglang.use_direct_linker=true");
-            }
-            outPathKey = "sglang:direct_linker";
-            return Status::OK();
+        case InferenceEngine::VLLM_ASCEND: outEngineKey = "vllm_ascend"; return Status::OK();
+        case InferenceEngine::SGLANG: outEngineKey = "sglang"; return Status::OK();
         default:
             return Status::Error(
                 StatusCode::INVALID_ARGUMENT,
                 "model offset mapping requires inference.engine=vllm_ascend or sglang");
     }
+}
+
+Status ValidateEngineCapabilities(InferenceEngine engine, const KvModelConfig& modelConfig,
+                                  const EngineCapabilitySpec& engineSpec)
+{
+    if (engine == InferenceEngine::VLLM_ASCEND) {
+        if (modelConfig.vllm.useLayerwise && !engineSpec.supportsLayerwise) {
+            return Status::Error(StatusCode::UNSUPPORTED,
+                                 "model '" + modelConfig.name +
+                                     "' does not support vllm_ascend layerwise "
+                                     "(set model.vllm.use_layerwise=false for bulk mode)");
+        }
+        return Status::OK();
+    }
+    if (engine == InferenceEngine::SGLANG) {
+        if (!modelConfig.sglang.useDirectLinker) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "sglang model offset mapping currently requires "
+                "model.sglang.use_direct_linker=true");
+        }
+        if (!engineSpec.supportsDirectLinker) {
+            return Status::Error(StatusCode::UNSUPPORTED,
+                                 "model '" + modelConfig.name +
+                                     "' does not support sglang direct_linker");
+        }
+        return Status::OK();
+    }
+    return Status::Error(StatusCode::INVALID_ARGUMENT, "unsupported inference engine");
 }
 
 }  // namespace
@@ -450,15 +486,15 @@ Status LoadModelSpecsFromFile(const std::string& filePath, ModelSpecRegistry& re
 }
 
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        ModelGeometrySpec& outSpec, ModelPathRule& outRule,
+                        ModelGeometrySpec& outSpec, EngineCapabilitySpec& outEngineSpec,
                         const std::string& specsFileOverride)
 {
     if (!modelConfig.Enabled()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.name is required");
     }
 
-    std::string pathKey;
-    auto status = BuildTransportPathKey(engine, modelConfig, pathKey);
+    std::string engineKey;
+    auto status = EngineToKey(engine, engineKey);
     if (!status.ok()) { return status; }
 
     std::string specsPath = specsFileOverride;
@@ -479,15 +515,18 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
                                  "' is not in the whitelisted config/model-configs.json");
     }
 
-    const auto pathIt = specIt->second.paths.find(pathKey);
-    if (pathIt == specIt->second.paths.end()) {
+    const auto engineIt = specIt->second.engines.find(engineKey);
+    if (engineIt == specIt->second.engines.end()) {
         return Status::Error(StatusCode::UNSUPPORTED,
-                             "transport path '" + pathKey + "' is not supported for model '" +
+                             "engine '" + engineKey + "' is not supported for model '" +
                                  modelConfig.name + "'");
     }
 
+    status = ValidateEngineCapabilities(engine, modelConfig, engineIt->second);
+    if (!status.ok()) { return status; }
+
     outSpec = specIt->second;
-    outRule = pathIt->second;
+    outEngineSpec = engineIt->second;
     return Status::OK();
 }
 

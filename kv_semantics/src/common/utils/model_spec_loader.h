@@ -31,16 +31,20 @@
 
 namespace kv {
 
-// Explicit engine transport path binding declared in config/model-configs.json.
-struct ModelPathRule {
-    std::string rule;
+// Per-engine orthogonal capability flags and layout metadata declared in model-configs.json.
+// Presence of an engine entry implies baseline (bulk) support for vllm_ascend; orthogonal
+// capabilities such as layerwise or direct_linker are gated explicitly by boolean flags.
+struct EngineCapabilitySpec {
+    bool supportsLayerwise{false};
+    bool supportsDirectLinker{false};
     std::uint32_t indexerActiveLayers{0};
     std::vector<std::uint32_t> indexerLayerIndices;
 };
 
-// Pure declarative model geometry + supported engine transport paths (Layer 1).
+// Pure declarative model architecture, geometry, and supported engines (Layer 1).
 struct ModelGeometrySpec {
     std::string name;
+    std::string arch;  // Explicit KV architecture family, e.g. "dsa" / "dsv4"
     std::uint32_t numHiddenLayers{0};
     std::uint32_t kvLoraRank{0};
     std::uint32_t qkRopeHeadDim{0};
@@ -49,7 +53,7 @@ struct ModelGeometrySpec {
     std::uint32_t headDim{0};
     std::uint32_t slidingWindow{0};
     std::vector<std::uint32_t> compressRatios;
-    std::unordered_map<std::string, ModelPathRule> paths;
+    std::unordered_map<std::string, EngineCapabilitySpec> engines;
 };
 
 using ModelSpecRegistry = std::unordered_map<std::string, ModelGeometrySpec>;
@@ -60,10 +64,10 @@ Status ResolveDefaultModelConfigsPath(std::string& outPath);
 // Parses a model-configs.json file into an in-memory registry.
 Status LoadModelSpecsFromFile(const std::string& filePath, ModelSpecRegistry& registry);
 
-// Resolves a whitelisted model and explicit engine transport path rule.
-// Returns StatusCode::UNSUPPORTED when either the model or transport path is not declared.
+// Resolves a whitelisted model and validates orthogonal engine capabilities.
+// Returns StatusCode::UNSUPPORTED when the model, engine, or requested capability is unsupported.
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        ModelGeometrySpec& outSpec, ModelPathRule& outRule,
+                        ModelGeometrySpec& outSpec, EngineCapabilitySpec& outEngineSpec,
                         const std::string& specsFileOverride = "");
 
 }  // namespace kv
