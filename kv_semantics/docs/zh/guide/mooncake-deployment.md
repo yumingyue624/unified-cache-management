@@ -137,7 +137,7 @@ artifacts=(
   set -e
   for artifact in "${artifacts[@]}"; do test -r "$artifact"; done
   test -r "$SDK_SRC/config/model-configs.json"
-  test -r "$SDK_SRC/scripts/cal_ns_sizes.sh"
+  test -s "$SDK_SRC/scripts/cal_ns_sizes.sh"
   install -d "$MC_PY_DIR/store" "$MC_PY_DIR/config"
   install -m 755 "${artifacts[@]}" "$SDK_SRC/scripts/cal_ns_sizes.sh" "$MC_PY_DIR/"
   install -m 644 "$SDK_SRC/config/model-configs.json" "$MC_PY_DIR/config/"

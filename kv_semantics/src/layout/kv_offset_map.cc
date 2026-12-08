@@ -760,12 +760,16 @@ Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string&
     const std::string dtype = ToLowerAscii(kvDtype);
     const std::string backend = attnBackend.empty() ? "flashmla" : ToLowerAscii(attnBackend);
 
-    // Matches sglang@v0.5.23 kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes.
+    // Matches sglang@v0.5.23 kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes
+    // and deepseek_v4_memory_pool.py (L174-195, L993-998):
+    // - Main SWA cache (isCompressed=false) is NEVER FP4; V41/V41_NEW main cache is always 528 B/tok.
+    // - Compressed ratio 1/2 caches (isCompressed=true) use V41_FP4/V41_FP4_NEW (288 B/tok) under
+    //   option="auto" or "fp4" (v41, v41_new, v41_fp4, v41_fp4_new), or V41/V41_NEW (528 B/tok)
+    //   under option="fp8" (v41_fp8, v41_fp8_new).
     if (dtype == "v4") { return SafeMulAlignUp64(slots, 584ULL, 576U, outBytes); }
-    if (dtype == "v41" || dtype == "v41_new") {
-        const bool interleaved = (dtype == "v41_new");
+    if (dtype == "v41" || dtype == "v41_new" || dtype == "v41_fp4" || dtype == "v41_fp4_new") {
+        const bool interleaved = (dtype == "v41_new" || dtype == "v41_fp4_new");
         if (isCompressed) {
-            // resolve_compressed_kv_layout(option="auto") selects V41_FP4 / V41_FP4_NEW (288 B/tok).
             return SafeMulAlignUp64(slots, 288ULL, interleaved ? 288U : 256U, outBytes);
         }
         return SafeMulAlignUp64(slots, 528ULL, interleaved ? 528U : 512U, outBytes);
@@ -773,10 +777,6 @@ Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string&
     if (dtype == "v41_fp8" || dtype == "v41_fp8_new") {
         const bool interleaved = (dtype == "v41_fp8_new");
         return SafeMulAlignUp64(slots, 528ULL, interleaved ? 528U : 512U, outBytes);
-    }
-    if (dtype == "v41_fp4" || dtype == "v41_fp4_new") {
-        const bool interleaved = (dtype == "v41_fp4_new");
-        return SafeMulAlignUp64(slots, 288ULL, interleaved ? 288U : 256U, outBytes);
     }
     if (dtype == "uniform_fp8" ||
         ((dtype == "fp8_e4m3" || dtype == "fp8") && backend == "trtllm")) {
