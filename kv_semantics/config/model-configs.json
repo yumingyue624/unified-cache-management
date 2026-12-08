@@ -57,7 +57,7 @@
     "candidate_source_layer_id": 20,
     "engines": {
       "vllm_ascend": {
-        "supports_layerwise": true
+        "supports_layerwise": false
       },
       "sglang": {
         "supports_layerwise": false,

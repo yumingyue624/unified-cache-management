@@ -43,6 +43,8 @@ constexpr std::uint32_t kVllmKernelBlockSize = 128;
 constexpr std::uint32_t kDsv4A5IndexFoldRows = 8;
 constexpr std::uint64_t kDsv4A5IndexFoldRowBytes = 544;  // 8 * (64 + 4) packed uint8
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
+// Batch LOAD/STORE wire entry packs length in 24 bits (kv_protocol.cc: 0xFFFFFF).
+constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 
 std::uint64_t CeilAlign64(std::uint64_t value, std::uint64_t align)
 {
@@ -130,7 +132,7 @@ struct LayerRange {
 };
 
 Status SplitLayersByPP(std::uint32_t totalLayers, std::uint32_t ppSize,
-                       const std::vector<std::uint32_t>& ppLayerCounts, bool remainderAtBack,
+                       const std::vector<std::uint32_t>& ppLayerCounts, InferenceEngine engine,
                        std::vector<LayerRange>& outRanges)
 {
     if (totalLayers == 0) {
@@ -170,14 +172,22 @@ Status SplitLayersByPP(std::uint32_t totalLayers, std::uint32_t ppSize,
         return Status::OK();
     }
 
-    // Default uniform partition: vLLM get_pp_indices puts +1 remainder on front stages, whereas
-    // SGLang get_pp_indices (sglang/srt/distributed/utils.py) puts +1 remainder on back stages.
     const std::uint32_t base = totalLayers / ppSize;
     const std::uint32_t rem = totalLayers % ppSize;
+    std::vector<std::uint32_t> counts(ppSize, base);
+    if (rem > 0) {
+        if (engine == InferenceEngine::SGLANG) {
+            // SGLang get_pp_indices (sglang/srt/distributed/utils.py): distribute +1 remainder
+            // to the last `rem` stages (e.g. 78/4 -> 19,19,20,20).
+            for (std::uint32_t i = 0; i < rem; ++i) { counts[ppSize - rem + i] += 1U; }
+        } else {
+            // vLLM get_pp_indices (vllm/distributed/utils.py): distribute +1 remainder from
+            // partitions[-2] backwards, skipping the last stage (e.g. 78/4 -> 19,20,20,19).
+            for (std::uint32_t i = 2; i < rem + 2; ++i) { counts[ppSize - i] += 1U; }
+        }
+    }
     std::uint32_t cursor = 0;
-    for (std::uint32_t stage = 0; stage < ppSize; ++stage) {
-        const bool extra = remainderAtBack ? (stage >= ppSize - rem) : (stage < rem);
-        const std::uint32_t count = base + (extra ? 1U : 0U);
+    for (const std::uint32_t count : counts) {
         outRanges.push_back(LayerRange{cursor, cursor + count});
         cursor += count;
     }
@@ -411,7 +421,7 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 
     std::vector<LayerRange> ranges;
     status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
-                             /*remainderAtBack=*/false, ranges);
+                             InferenceEngine::VLLM_ASCEND, ranges);
     if (!status.ok()) { return status; }
 
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec, engineSpec);
@@ -519,7 +529,7 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 
     std::vector<LayerRange> ranges;
     status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
-                             /*remainderAtBack=*/true, ranges);
+                             InferenceEngine::SGLANG, ranges);
     if (!status.ok()) { return status; }
 
     const std::uint64_t mainSliceBytes = mainPerTok * cfg.blockSize;
@@ -595,7 +605,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 
     std::vector<LayerRange> ranges;
     auto status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
-                                  /*remainderAtBack=*/false, ranges);
+                                  InferenceEngine::VLLM_ASCEND, ranges);
     if (!status.ok()) { return status; }
 
     // Per-row / per-token byte sizes matching vllm_ascend/models/deepseek_v41/cache_config.py.
@@ -1180,11 +1190,15 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 
         for (std::size_t i = 0; i < plan.sliceLengths.size(); ++i) {
             const std::uint64_t len = plan.sliceLengths[i];
-            if (len == 0 || len > kMaxProtocolOffset ||
-                rawOff > kMaxProtocolOffset || asuOff > kMaxProtocolOffset) {
+            if (len == 0 || len > kMaxProtocolSliceLength) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "invalid slice length or protocol offset overflow in '" +
+                                     "slice length out of 24-bit protocol limit (1..0xFFFFFF) in '" +
                                          plan.namespaceName + "'");
+            }
+            if (rawOff > kMaxProtocolOffset || asuOff > kMaxProtocolOffset) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "protocol uint32 offset overflow in '" + plan.namespaceName +
+                                         "'");
             }
 
             const bool inserted =

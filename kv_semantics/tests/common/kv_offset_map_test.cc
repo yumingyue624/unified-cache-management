@@ -116,7 +116,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     EXPECT_EQ(nsMap.offsetMap.at(6814976U).asuOffset, 6820352U);
     EXPECT_EQ(nsMap.offsetMap.at(6814976U).expectedLength, 83968U);
 
-    // PP=2 with 42/36 split: stage 0 has 12 active indexers, stage 1 has 9 active indexers.
+    // PP=2 with explicit 42/36 split: stage 0 has 12 active indexers, stage 1 has 9 active indexers.
     auto ppCfg = MakeGlm52VllmConfig(true);
     ppCfg.ppSize = 2;
     ppCfg.ppLayerCounts = {42, 36};
@@ -128,6 +128,30 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     EXPECT_EQ(ordered[0].valueSizeBytes, 3729408U);
     EXPECT_EQ(ordered[1].namespaceName, "tenant-a_pp1");
     EXPECT_EQ(ordered[1].valueSizeBytes, 3174912U);
+
+    // Default vLLM PP=4 partition (vllm/distributed/utils.py::get_pp_indices): [19, 20, 20, 19].
+    // Active indexers per stage: pp0=[0,1,2,6,10,14,18] (7, ends with active L18 scale unpadded),
+    // pp1=[22,26,30,34,38] (5, ends with active L38 scale unpadded),
+    // pp2=[42,46,50,54,58] (5, ends with active L58 scale unpadded),
+    // pp3=[62,66,70,74] (4, ends with shared L77).
+    auto pp4Cfg = MakeGlm52VllmConfig(true);
+    pp4Cfg.ppSize = 4;
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, pp4Cfg, kAlignmentBytes,
+                                    mapsByGnsid, &ordered)
+                    .ok());
+    ASSERT_EQ(ordered.size(), 4U);
+    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_pp0");
+    EXPECT_EQ(ordered[0].offsetMap.size(), 19U + 7U * 2U);
+    EXPECT_EQ(ordered[0].valueSizeBytes, 19U * 83968U + 6U * (16384U + 512U) + 16384U + 256U);
+    EXPECT_EQ(ordered[1].namespaceName, "tenant-a_pp1");
+    EXPECT_EQ(ordered[1].offsetMap.size(), 20U + 5U * 2U);
+    EXPECT_EQ(ordered[1].valueSizeBytes, 20U * 83968U + 4U * (16384U + 512U) + 16384U + 256U);
+    EXPECT_EQ(ordered[2].namespaceName, "tenant-a_pp2");
+    EXPECT_EQ(ordered[2].offsetMap.size(), 20U + 5U * 2U);
+    EXPECT_EQ(ordered[2].valueSizeBytes, 20U * 83968U + 4U * (16384U + 512U) + 16384U + 256U);
+    EXPECT_EQ(ordered[3].namespaceName, "tenant-a_pp3");
+    EXPECT_EQ(ordered[3].offsetMap.size(), 19U + 4U * 2U);
+    EXPECT_EQ(ordered[3].valueSizeBytes, 19U * 83968U + 4U * (16384U + 512U));
 }
 
 TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesMtpAndKvpp)
@@ -281,14 +305,24 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
     std::vector<NamespaceOffsetMap> ordered;
 
-    // 1) vLLM-Ascend A2/A3 bulk (use_layerwise=false, block_size=128):
+    // 1) vLLM-Ascend layerwise is explicitly unsupported for DeepSeek-V4.1-Flash (v0.30.0 CED
+    //    hybrid attention requires use_layerwise=false).
+    KvModelConfig vllmLayerwise;
+    vllmLayerwise.name = "deepseek-v4.1-flash";
+    vllmLayerwise.baseKvns = "tenant-a";
+    vllmLayerwise.blockSize = 128;
+    vllmLayerwise.kvDtype = "bf16";
+    vllmLayerwise.vllm.useLayerwise = true;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmLayerwise, kAlignmentBytes,
+                            mapsByGnsid)
+            .code,
+        StatusCode::UNSUPPORTED);
+
+    // 2) vLLM-Ascend A2/A3 bulk (use_layerwise=false, block_size=128):
     //    group0 (4 source layers [2,8,14,20], lexicographical order [idxK, idxScale, longKv]) +
     //    10 target SWA groups (group2..group11, skipping non-cacheable CircularBuffer group1).
-    KvModelConfig vllmBulk;
-    vllmBulk.name = "deepseek-v4.1-flash";
-    vllmBulk.baseKvns = "tenant-a";
-    vllmBulk.blockSize = 128;
-    vllmBulk.kvDtype = "bf16";
+    KvModelConfig vllmBulk = vllmLayerwise;
     vllmBulk.vllm.useLayerwise = false;
     vllmBulk.vllm.hardwareProfile = "a2_a3";
     auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmBulk, kAlignmentBytes,
@@ -308,17 +342,16 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[1].valueSizeBytes, 4U * 131072U);
     EXPECT_EQ(ordered[10].namespaceName, "tenant-a_group11_pp0");
 
-    // 2) vLLM-Ascend A5 hybrid layerwise (PP=1 omits _pp0) + 3 DSpark draft SWA layers (group12):
+    // 3) vLLM-Ascend A5 bulk + 3 DSpark draft SWA layers (group12):
     //    group0 has 13 slices including L20 k_cache_folded (8,704 B) before L20 long_kv (40,960 B).
     KvModelConfig vllmA5 = vllmBulk;
-    vllmA5.vllm.useLayerwise = true;
     vllmA5.vllm.hardwareProfile = "a5";
     vllmA5.vllm.mtpLayers = 3;
     status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmA5, kAlignmentBytes,
                                  mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
     ASSERT_EQ(ordered.size(), 12U);
-    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0");
+    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0_pp0");
     EXPECT_EQ(ordered[0].offsetMap.size(), 13U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 133632U);
     // L20 starts after 3 * (4096 + 256 + 20480) = 74,496 raw bytes:
@@ -327,17 +360,17 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[0].offsetMap.at(82688U).expectedLength, 512U);
     EXPECT_EQ(ordered[0].offsetMap.at(83200U).expectedLength, 8704U);
     EXPECT_EQ(ordered[0].offsetMap.at(91904U).expectedLength, 40960U);
-    EXPECT_EQ(ordered[11].namespaceName, "tenant-a_group12");
+    EXPECT_EQ(ordered[11].namespaceName, "tenant-a_group12_pp0");
     EXPECT_EQ(ordered[11].offsetMap.size(), 3U);
     EXPECT_EQ(ordered[11].valueSizeBytes, 3U * 69632U);
 
-    // 3) vLLM-Ascend swa_bounded_replay=true omits all SWA groups, leaving only group0.
+    // 4) vLLM-Ascend swa_bounded_replay=true omits all SWA groups, leaving only group0.
     vllmA5.swaBoundedReplay = true;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmA5, kAlignmentBytes,
                                     mapsByGnsid, &ordered)
                     .ok());
     ASSERT_EQ(ordered.size(), 1U);
-    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0");
+    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0_pp0");
 
     // 4) SGLang Direct Linker (GPU page_size=256, KVLayout.V4): exact PoolName namespaces,
     //    C1=1 layer ([20]), C2=3 layers ([2,8,14], 128 slots), SWA=40 layers, FP4 forced indexer.
@@ -391,10 +424,15 @@ TEST(KvOffsetMapTest, BuildOffsetMapsRejectsZeroLengthOverflowAndDuplicateNamesp
     EXPECT_EQ(BuildOffsetMaps({{"ns-a", {1024, 0, 1024}}}, 512, maps).code,
               StatusCode::INVALID_ARGUMENT);
 
-    // Uint32 protocol offset overflow caught safely via uint64 accumulation.
-    const std::uint64_t halfMax =
-        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) / 2ULL + 1024ULL;
-    EXPECT_EQ(BuildOffsetMaps({{"ns-big", {halfMax, halfMax}}}, 512, maps).code,
+    // 24-bit wire slice length limit (0xFFFFFF = 16,777,215 B) accepted; +1 B rejected.
+    EXPECT_TRUE(BuildOffsetMaps({{"ns-max24", {0xFFFFFFULL}}}, 512, maps).ok());
+    EXPECT_EQ(BuildOffsetMaps({{"ns-over24", {0x1000000ULL}}}, 512, maps).code,
+              StatusCode::INVALID_ARGUMENT);
+
+    // Uint32 protocol total-offset overflow caught safely via uint64 accumulation using legal
+    // <= 0xFFFFFF slices (257 * 0xFFF000 > UINT32_MAX).
+    const std::vector<std::uint64_t> manyLegalSlices(257U, 0xFFF000ULL);
+    EXPECT_EQ(BuildOffsetMaps({{"ns-big", manyLegalSlices}}, 512, maps).code,
               StatusCode::INVALID_ARGUMENT);
 
     // Duplicate namespace rejected.
@@ -529,18 +567,18 @@ TEST(KvOffsetMapTest, ModelSpecLoaderParsesExplicitArchAndOrthogonalEngineCapabi
     EXPECT_TRUE(engineSpec.supportsDirectLinker);
     EXPECT_FALSE(engineSpec.supportsLayerwise);
 
-    KvModelConfig dsv4Layerwise;
-    dsv4Layerwise.name = "deepseek-v4.1-flash";
-    dsv4Layerwise.vllm.useLayerwise = true;
+    KvModelConfig dsv4Bulk;
+    dsv4Bulk.name = "deepseek-v4.1-flash";
+    dsv4Bulk.vllm.useLayerwise = false;
     ASSERT_TRUE(
-        ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Layerwise, spec, engineSpec).ok());
+        ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Bulk, spec, engineSpec).ok());
     EXPECT_EQ(spec.arch, "dsv4");
     EXPECT_EQ(spec.numHiddenLayers, 40U);
     EXPECT_EQ(spec.numNextnPredictLayers, 3U);
     EXPECT_EQ(spec.kvSourceLayerIds.size(), 4U);
     ASSERT_TRUE(spec.candidateSourceLayerId.has_value());
     EXPECT_EQ(*spec.candidateSourceLayerId, 20U);
-    EXPECT_TRUE(engineSpec.supportsLayerwise);
+    EXPECT_FALSE(engineSpec.supportsLayerwise);
 }
 
 }  // namespace
