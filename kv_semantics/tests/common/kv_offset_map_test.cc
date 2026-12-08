@@ -32,6 +32,7 @@
 #include <vector>
 #include "kv_offset_map.h"
 #include "kv_types.h"
+#include "model_spec_loader.h"
 #include "namespace_utils.h"
 #include "task/task_manager.h"
 
@@ -354,6 +355,33 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
 
     std::vector<ResolvedKVBuffer> unknownNs = {makeEntry(HashNamespace("unknown-ns"), 0U, 512U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(unknownNs).code, StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(KvOffsetMapTest, ModelSpecLoaderParsesExplicitArchAndOrthogonalEngineCapabilities)
+{
+    ModelGeometrySpec spec;
+    EngineCapabilitySpec engineSpec;
+
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(true), spec,
+                                 engineSpec)
+                    .ok());
+    EXPECT_EQ(spec.arch, "dsa");
+    EXPECT_TRUE(engineSpec.supportsLayerwise);
+    EXPECT_EQ(engineSpec.indexerActiveLayers, 21U);
+
+    ASSERT_TRUE(
+        ResolveModelSpec(InferenceEngine::SGLANG, MakeGlm52SglangConfig(), spec, engineSpec).ok());
+    EXPECT_EQ(spec.arch, "dsa");
+    EXPECT_TRUE(engineSpec.supportsDirectLinker);
+    EXPECT_FALSE(engineSpec.supportsLayerwise);
+
+    KvModelConfig dsv4Bulk;
+    dsv4Bulk.name = "deepseek-v4.1-flash";
+    dsv4Bulk.vllm.useLayerwise = false;
+    ASSERT_TRUE(
+        ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Bulk, spec, engineSpec).ok());
+    EXPECT_EQ(spec.arch, "dsv4");
+    EXPECT_FALSE(engineSpec.supportsLayerwise);
 }
 
 }  // namespace

@@ -1,43 +1,40 @@
 {
   "glm-5.2": {
+    "arch": "dsa",
     "num_hidden_layers": 78,
     "kv_lora_rank": 512,
     "qk_rope_head_dim": 64,
     "index_head_dim": 128,
-    "paths": {
-      "vllm_ascend:layerwise": {
-        "rule": "vllm_dsa_layerwise",
+    "engines": {
+      "vllm_ascend": {
+        "supports_layerwise": true,
         "indexer_active_layers": 21
       },
-      "vllm_ascend:bulk": {
-        "rule": "vllm_dsa_bulk",
-        "indexer_active_layers": 21
-      },
-      "sglang:direct_linker": {
-        "rule": "sglang_dsa_direct_linker"
+      "sglang": {
+        "supports_direct_linker": true,
+        "supports_layerwise": false
       }
     }
   },
   "glm-5.3": {
+    "arch": "dsa",
     "num_hidden_layers": 78,
     "kv_lora_rank": 512,
     "qk_rope_head_dim": 64,
     "index_head_dim": 128,
-    "paths": {
-      "vllm_ascend:layerwise": {
-        "rule": "vllm_dsa_layerwise",
+    "engines": {
+      "vllm_ascend": {
+        "supports_layerwise": true,
         "indexer_active_layers": 21
       },
-      "vllm_ascend:bulk": {
-        "rule": "vllm_dsa_bulk",
-        "indexer_active_layers": 21
-      },
-      "sglang:direct_linker": {
-        "rule": "sglang_dsa_direct_linker"
+      "sglang": {
+        "supports_direct_linker": true,
+        "supports_layerwise": false
       }
     }
   },
   "deepseek-v4.1-flash": {
+    "arch": "dsv4",
     "num_hidden_layers": 43,
     "kv_lora_rank": 512,
     "qk_rope_head_dim": 64,
@@ -50,12 +47,13 @@
       4, 128, 4, 128, 4, 128, 4, 128, 4, 128,
       4, 128, 4
     ],
-    "paths": {
-      "vllm_ascend:bulk": {
-        "rule": "vllm_dsv4_bulk"
+    "engines": {
+      "vllm_ascend": {
+        "supports_layerwise": false
       },
-      "sglang:direct_linker": {
-        "rule": "sglang_dsv4_direct_linker"
+      "sglang": {
+        "supports_direct_linker": true,
+        "supports_layerwise": false
       }
     }
   }

@@ -310,28 +310,29 @@ Status ComputeSglangDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
 }
 
 std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(const ModelGeometrySpec& spec,
-                                                             const ModelPathRule& rule)
+                                                             const EngineCapabilitySpec& engineSpec)
 {
     std::unordered_set<std::uint32_t> active;
-    if (!rule.indexerLayerIndices.empty()) {
-        for (const std::uint32_t layer : rule.indexerLayerIndices) { active.insert(layer); }
+    if (!engineSpec.indexerLayerIndices.empty()) {
+        for (const std::uint32_t layer : engineSpec.indexerLayerIndices) { active.insert(layer); }
         return active;
     }
     const std::uint32_t count =
-        rule.indexerActiveLayers > 0 ? std::min(rule.indexerActiveLayers, spec.numHiddenLayers)
-                                     : spec.numHiddenLayers;
+        engineSpec.indexerActiveLayers > 0
+            ? std::min(engineSpec.indexerActiveLayers, spec.numHiddenLayers)
+            : spec.numHiddenLayers;
     active.reserve(count);
     for (std::uint32_t layer = 0; layer < count; ++layer) { active.insert(layer); }
     return active;
 }
 
 // -----------------------------------------------------------------------------
-// Layer 2: Transport-path reusable C++ layout expanders
+// Layer 2: Reusable C++ layout expanders dispatched by (engine, spec.arch)
 // -----------------------------------------------------------------------------
 
-Status ExpandVllmDsaCommon(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
-                           const ModelPathRule& rule, bool bulkMode,
-                           std::vector<NamespaceSlicePlan>& outPlans)
+Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                     const EngineCapabilitySpec& engineSpec,
+                     std::vector<NamespaceSlicePlan>& outPlans)
 {
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
@@ -358,13 +359,14 @@ Status ExpandVllmDsaCommon(const ModelGeometrySpec& spec, const KvModelConfig& c
     status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
     if (!status.ok()) { return status; }
 
-    const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec, rule);
+    const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec, engineSpec);
     const std::uint64_t mainSliceBytes = mainPerTok * cfg.blockSize;
     const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
     const std::uint64_t idxScaleSliceBytes = idxScalePerTok * cfg.blockSize;
     const std::uint32_t mainStrideSegments =
         cfg.vllm.mainKvStrideSplit ? (cfg.blockSize / kVllmKernelBlockSize) : 1U;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
+    const bool bulkMode = !cfg.vllm.useLayerwise;
 
     outPlans.clear();
     outPlans.reserve(cfg.ppSize);
@@ -395,21 +397,9 @@ Status ExpandVllmDsaCommon(const ModelGeometrySpec& spec, const KvModelConfig& c
     return Status::OK();
 }
 
-Status ExpandVllmDsaLayerwise(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
-                              const ModelPathRule& rule, std::vector<NamespaceSlicePlan>& outPlans)
-{
-    return ExpandVllmDsaCommon(spec, cfg, rule, /*bulkMode=*/false, outPlans);
-}
-
-Status ExpandVllmDsaBulk(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
-                         const ModelPathRule& rule, std::vector<NamespaceSlicePlan>& outPlans)
-{
-    return ExpandVllmDsaCommon(spec, cfg, rule, /*bulkMode=*/true, outPlans);
-}
-
-Status ExpandSglangDsaDirectLinker(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
-                                   const ModelPathRule& /*rule*/,
-                                   std::vector<NamespaceSlicePlan>& outPlans)
+Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                       const EngineCapabilitySpec& /*engineSpec*/,
+                       std::vector<NamespaceSlicePlan>& outPlans)
 {
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
@@ -488,9 +478,10 @@ Status ExpandSglangDsaDirectLinker(const ModelGeometrySpec& spec, const KvModelC
     return Status::OK();
 }
 
-// DeepSeek-V4.1-Flash vLLM-Ascend bulk (use_layerwise=false) multi-group CED layout.
-Status ExpandVllmDsv4Bulk(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
-                          const ModelPathRule& /*rule*/, std::vector<NamespaceSlicePlan>& outPlans)
+// DeepSeek-V4.1-Flash vLLM-Ascend multi-group CED layout (bulk mode).
+Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                      const EngineCapabilitySpec& /*engineSpec*/,
+                      std::vector<NamespaceSlicePlan>& outPlans)
 {
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
@@ -575,9 +566,9 @@ Status ExpandVllmDsv4Bulk(const ModelGeometrySpec& spec, const KvModelConfig& cf
 }
 
 // DeepSeek-V4.1-Flash SGLang Direct Linker multi-pool layout (C1 / C2 / Indexer / SWA).
-Status ExpandSglangDsv4DirectLinker(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
-                                    const ModelPathRule& /*rule*/,
-                                    std::vector<NamespaceSlicePlan>& outPlans)
+Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                        const EngineCapabilitySpec& /*engineSpec*/,
+                        std::vector<NamespaceSlicePlan>& outPlans)
 {
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
@@ -662,18 +653,21 @@ Status ExpandSglangDsv4DirectLinker(const ModelGeometrySpec& spec, const KvModel
 }
 
 using LayoutExpander = Status (*)(const ModelGeometrySpec&, const KvModelConfig&,
-                                  const ModelPathRule&, std::vector<NamespaceSlicePlan>&);
+                                  const EngineCapabilitySpec&, std::vector<NamespaceSlicePlan>&);
 
-const std::unordered_map<std::string, LayoutExpander>& GetLayoutExpanderRegistry()
+LayoutExpander ResolveLayoutExpander(InferenceEngine engine, std::string_view arch)
 {
-    static const std::unordered_map<std::string, LayoutExpander> kRegistry = {
-        {"vllm_dsa_layerwise", &ExpandVllmDsaLayerwise},
-        {"vllm_dsa_bulk", &ExpandVllmDsaBulk},
-        {"sglang_dsa_direct_linker", &ExpandSglangDsaDirectLinker},
-        {"vllm_dsv4_bulk", &ExpandVllmDsv4Bulk},
-        {"sglang_dsv4_direct_linker", &ExpandSglangDsv4DirectLinker},
-    };
-    return kRegistry;
+    if (engine == InferenceEngine::VLLM_ASCEND) {
+        if (arch == "dsa") { return &ExpandVllmDsa; }
+        if (arch == "dsv4") { return &ExpandVllmDsv4; }
+        return nullptr;
+    }
+    if (engine == InferenceEngine::SGLANG) {
+        if (arch == "dsa") { return &ExpandSglangDsa; }
+        if (arch == "dsv4") { return &ExpandSglangDsv4; }
+        return nullptr;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -1003,22 +997,21 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
                              "client.offset_alignment cannot be negative");
     }
 
-    // Layer 1: resolve whitelisted model geometry & explicit engine transport rule.
+    // Layer 1: resolve whitelisted model architecture, geometry, and engine capabilities.
     ModelGeometrySpec spec;
-    ModelPathRule pathRule;
-    auto status = ResolveModelSpec(engine, modelConfig, spec, pathRule, specsFileOverride);
+    EngineCapabilitySpec engineSpec;
+    auto status = ResolveModelSpec(engine, modelConfig, spec, engineSpec, specsFileOverride);
     if (!status.ok()) { return status; }
 
-    // Layer 2: dispatch to the reusable transport-path expander.
-    const auto& expanders = GetLayoutExpanderRegistry();
-    const auto it = expanders.find(pathRule.rule);
-    if (it == expanders.end()) {
+    // Layer 2: dispatch cleanly by (engine, spec.arch) to reusable C++ expander.
+    const LayoutExpander expander = ResolveLayoutExpander(engine, spec.arch);
+    if (expander == nullptr) {
         return Status::Error(StatusCode::UNSUPPORTED,
-                             "no layout expander registered for rule '" + pathRule.rule + "'");
+                             "no layout expander registered for arch '" + spec.arch + "'");
     }
 
     std::vector<NamespaceSlicePlan> plans;
-    status = it->second(spec, modelConfig, pathRule, plans);
+    status = expander(spec, modelConfig, engineSpec, plans);
     if (!status.ok()) { return status; }
 
     // Layer 3: build verified full O(1) offset maps and ASU value sizes.
