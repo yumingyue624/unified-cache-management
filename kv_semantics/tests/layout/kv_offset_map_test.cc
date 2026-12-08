@@ -545,7 +545,57 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 67584U);  // V41 FP8 C2 (128 * 528 = 67,584)
     EXPECT_EQ(ordered[4].valueSizeBytes, 40U * 135168U);  // V41 FP8 SWA (5,406,720 B)
 
-    // 7) SGLang CUDA DSV4.1 enforces page_size=256, fp4-only low-ratio indexers, and rejects
+    // 7) SGLang DSV4.1 attn_backend x kv_dtype cross-validation (sglang v0.5.23 L206-210):
+    //    - trtllm accepts ONLY uniform_fp8 / fp8 / fp8_e4m3 (512 B/tok) and rejects v4 / v41*.
+    //    - flashmla rejects uniform_fp8; flashmla_mega rejects v4; unknown backend is rejected.
+    for (const char* trtllmOkDtype : {"uniform_fp8", "fp8", "fp8_e4m3"}) {
+        auto trtCfg = sglangCfg;
+        trtCfg.sglang.attnBackend = "trtllm";
+        trtCfg.kvDtype = trtllmOkDtype;
+        ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, trtCfg, kAlignmentBytes,
+                                        mapsByGnsid, &ordered)
+                        .ok())
+            << trtllmOkDtype;
+        ASSERT_EQ(ordered.size(), 5U) << trtllmOkDtype;
+        EXPECT_EQ(ordered[0].valueSizeBytes, 256U * 512U) << trtllmOkDtype;        // 131,072 B
+        EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 128U * 512U) << trtllmOkDtype;   // 196,608 B
+        EXPECT_EQ(ordered[4].valueSizeBytes, 40U * 256U * 512U) << trtllmOkDtype;  // 5,242,880 B
+    }
+    for (const char* trtllmBadDtype :
+         {"v4", "v41", "v41_new", "v41_fp8", "v41_fp8_new", "v41_fp4", "v41_fp4_new"}) {
+        auto trtBad = sglangCfg;
+        trtBad.sglang.attnBackend = "trtllm";
+        trtBad.kvDtype = trtllmBadDtype;
+        EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, trtBad, kAlignmentBytes, mapsByGnsid)
+                      .code,
+                  StatusCode::UNSUPPORTED)
+            << trtllmBadDtype;
+    }
+
+    auto flashmlaUniform = sglangCfg;
+    flashmlaUniform.sglang.attnBackend = "flashmla";
+    flashmlaUniform.kvDtype = "uniform_fp8";
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, flashmlaUniform, kAlignmentBytes, mapsByGnsid)
+            .code,
+        StatusCode::UNSUPPORTED);
+
+    auto megaV4 = sglangCfg;
+    megaV4.sglang.attnBackend = "flashmla_mega";
+    megaV4.kvDtype = "v4";
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, megaV4, kAlignmentBytes, mapsByGnsid)
+                  .code,
+              StatusCode::UNSUPPORTED);
+
+    auto unknownBackend = sglangCfg;
+    unknownBackend.sglang.attnBackend = "tilelang";
+    unknownBackend.kvDtype = "v41";
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, unknownBackend, kAlignmentBytes, mapsByGnsid)
+            .code,
+        StatusCode::UNSUPPORTED);
+
+    // 8) SGLang CUDA DSV4.1 enforces page_size=256, fp4-only low-ratio indexers, and rejects
     //    unsupported NPU/BF16 dtypes & PP>1.
     auto badCudaPage = sglangCfg;
     badCudaPage.blockSize = 128;
