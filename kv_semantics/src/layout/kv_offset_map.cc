@@ -40,6 +40,8 @@ namespace kv {
 namespace {
 
 constexpr std::uint32_t kVllmKernelBlockSize = 128;
+constexpr std::uint32_t kSglangCudaDsaPageSize = 64;
+constexpr std::uint32_t kSglangCudaDsv4PageSize = 256;
 constexpr std::uint32_t kDsv4A5IndexFoldRows = 8;
 constexpr std::uint64_t kDsv4A5IndexFoldRowBytes = 544;  // 8 * (64 + 4) packed uint8
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
@@ -358,19 +360,16 @@ Status ComputeSglangDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
     }
     const std::string dtype = indexerDtype.empty() ? "fp8_e4m3" : ToLowerAscii(indexerDtype);
     if (dtype == "fp8_e4m3" || dtype == "fp8") {
+        // sglang v0.5.23 index_key_cache.py::IndexKeyCache._buffer_shape:
         // FP8 E4M3 K (1 B) + FP32 scale per 128 dims (4 B) -> 132 B/token for dim=128.
         const std::uint64_t scaleGroups = spec.indexHeadDim / 128;
         outBytes = static_cast<std::uint64_t>(spec.indexHeadDim) + scaleGroups * 4ULL;
         return Status::OK();
     }
-    if (dtype == "fp4") {
-        // FP4 E2M1 K (0.5 B) + 1 B UE8M0 scale per 32 dims -> 64 + 4 = 68 B/token for dim=128.
-        outBytes = static_cast<std::uint64_t>(spec.indexHeadDim / 2U) +
-                   static_cast<std::uint64_t>(spec.indexHeadDim / 32U);
-        return Status::OK();
-    }
     return Status::Error(StatusCode::UNSUPPORTED,
-                         "unsupported sglang DSA model.indexer_dtype: " + indexerDtype);
+                         "unsupported sglang DSA model.indexer_dtype: " + indexerDtype +
+                             " (sglang v0.5.23 IndexKeyCache only supports fp8_e4m3/fp8, "
+                             "132 B/token)");
 }
 
 std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(const ModelGeometrySpec& spec,
@@ -434,16 +433,46 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec, engineSpec);
     const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
     const std::uint64_t idxScaleSliceBytes = idxScalePerTok * cfg.blockSize;
-    const std::uint32_t mainStrideSegments =
-        cfg.vllm.mainKvStrideSplit ? (cfg.blockSize / kVllmKernelBlockSize) : 1U;
-    const std::uint32_t indexerStrideSegments =
-        cfg.vllm.indexerStrideSplit ? (cfg.blockSize / kVllmKernelBlockSize) : 1U;
+    const std::uint32_t scale = cfg.blockSize / kVllmKernelBlockSize;
+    const std::uint32_t mainStrideSegments = cfg.vllm.mainKvStrideSplit ? scale : 1U;
+    const std::uint32_t indexerStrideSegments = cfg.vllm.indexerStrideSplit ? scale : 1U;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
     const bool bulkMode = !cfg.vllm.useLayerwise;
 
+    if (cfg.vllm.bulkCoalescedMainKv) {
+        if (!bulkMode) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.vllm.bulk_coalesced_main_kv is only supported when "
+                "model.vllm.use_layerwise=false");
+        }
+        if (mainLayout.bytesPerTokenSlices.size() != 2U) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.vllm.bulk_coalesced_main_kv requires two same-dtype main KV tensors "
+                "(bf16/fp16)");
+        }
+        if (scale <= 1U) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.vllm.bulk_coalesced_main_kv requires model.block_size > 128 (scale > 1)");
+        }
+    }
+
     auto appendLayerSlices = [&](bool hasIndexer, std::vector<std::uint64_t>& outSlices) {
-        for (const std::uint64_t perTokBytes : mainLayout.bytesPerTokenSlices) {
-            AppendSegments(perTokBytes * cfg.blockSize, mainStrideSegments, maxBytes, outSlices);
+        if (cfg.vllm.bulkCoalescedMainKv) {
+            // vllm-ascend v0.30.0 pool_worker.py::_get_combined_cache_transfer_segments:
+            // Coalesces adjacent same-storage NoPE + RoPE MLA views for complete bulk pages:
+            // - no inter-page gap (main_kv_stride_split=false): 1 slice [first_len + second_len]
+            // - inter-page gap (main_kv_stride_split=true): `scale` slices of page_bytes each.
+            const std::uint64_t combinedPerTok =
+                mainLayout.bytesPerTokenSlices[0] + mainLayout.bytesPerTokenSlices[1];
+            AppendSegments(combinedPerTok * cfg.blockSize, mainStrideSegments, maxBytes, outSlices);
+        } else {
+            for (const std::uint64_t perTokBytes : mainLayout.bytesPerTokenSlices) {
+                AppendSegments(perTokBytes * cfg.blockSize, mainStrideSegments, maxBytes,
+                               outSlices);
+            }
         }
         if (hasIndexer) {
             AppendSegments(idxKSliceBytes, indexerStrideSegments, maxBytes, outSlices);
@@ -492,8 +521,11 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
     }
-    if (cfg.blockSize == 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.block_size must be > 0");
+    // sglang v0.5.23 memory_pool.py:5371 enforces 64-token physical pages for CUDA DSA
+    // (index_kpool=1, no DCP).
+    if (cfg.blockSize != kSglangCudaDsaPageSize) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "sglang CUDA DSA direct_linker requires model.block_size=64");
     }
     if (cfg.kvDtype.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_dtype is required");
@@ -713,22 +745,18 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     return Status::OK();
 }
 
-Status ComputeSglangDsv4PageBytes(std::uint32_t headDim, const std::string& kvDtype,
-                                  const std::string& attnBackend, std::uint64_t slots,
-                                  bool isCompressed, std::uint64_t& outBytes)
+Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string& attnBackend,
+                                  std::uint64_t slots, bool isCompressed, std::uint64_t& outBytes)
 {
     const std::string dtype = ToLowerAscii(kvDtype);
     const std::string backend = attnBackend.empty() ? "flashmla" : ToLowerAscii(attnBackend);
 
-    // Matches sglang@v0.5.23 kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes
-    // and hardware_backend/npu/dsv4/dsv4_memory_pool.py.
-    if (dtype == "v4" || ((dtype == "fp8_e4m3" || dtype == "fp8") && backend == "flashmla")) {
-        return SafeMulAlignUp64(slots, 584ULL, 576U, outBytes);
-    }
+    // Matches sglang@v0.5.23 kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes.
+    if (dtype == "v4") { return SafeMulAlignUp64(slots, 584ULL, 576U, outBytes); }
     if (dtype == "v41" || dtype == "v41_new") {
         const bool interleaved = (dtype == "v41_new");
         if (isCompressed) {
-            // resolve_compressed_kv_layout defaults to V41_FP4 / V41_FP4_NEW (288 B/tok).
+            // resolve_compressed_kv_layout(option="auto") selects V41_FP4 / V41_FP4_NEW (288 B/tok).
             return SafeMulAlignUp64(slots, 288ULL, interleaved ? 288U : 256U, outBytes);
         }
         return SafeMulAlignUp64(slots, 528ULL, interleaved ? 528U : 512U, outBytes);
@@ -737,15 +765,23 @@ Status ComputeSglangDsv4PageBytes(std::uint32_t headDim, const std::string& kvDt
         const bool interleaved = (dtype == "v41_fp8_new");
         return SafeMulAlignUp64(slots, 528ULL, interleaved ? 528U : 512U, outBytes);
     }
+    if (dtype == "v41_fp4" || dtype == "v41_fp4_new") {
+        const bool interleaved = (dtype == "v41_fp4_new");
+        return SafeMulAlignUp64(slots, 288ULL, interleaved ? 288U : 256U, outBytes);
+    }
     if (dtype == "uniform_fp8" ||
         ((dtype == "fp8_e4m3" || dtype == "fp8") && backend == "trtllm")) {
-        return SafeMulAlignUp64(slots, 512ULL, 1U, outBytes);
+        return SafeMulAlignUp64(slots, 512ULL, 512U, outBytes);
     }
-    if (dtype == "bf16" || dtype == "bfloat16" || dtype == "fp16" || dtype == "float16") {
-        return SafeMulAlignUp64(slots, static_cast<std::uint64_t>(headDim) * 2ULL, 1U, outBytes);
-    }
-    if (dtype == "npu_a5" || dtype == "a5_packed") {
-        return SafeMulAlignUp64(slots, 640ULL, 1U, outBytes);
+    if (dtype == "fp8_e4m3" || dtype == "fp8") {
+        // sglang v0.5.23 select_dsv4_kv_layout() selects V4 vs V41/V41_NEW (+ auto FP4 compressed)
+        // based on runtime GPU SM capability and env vars; bare fp8 cannot uniquely determine sizes.
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "ambiguous model.kv_dtype='" + kvDtype + "' with model.sglang.attn_backend=" + backend +
+                " for sglang deepseek-v4.1-flash: specify explicit runtime layout "
+                "(v4, v41, v41_new, v41_fp8, v41_fp8_new, v41_fp4, v41_fp4_new, "
+                "or uniform_fp8 with trtllm)");
     }
     return Status::Error(StatusCode::UNSUPPORTED,
                          "unsupported sglang deepseek-v4.1-flash model.kv_dtype/attn_backend: " +
@@ -762,11 +798,21 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
     }
-    if (cfg.blockSize == 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.block_size must be > 0");
-    }
     if (cfg.kvDtype.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_dtype is required");
+    }
+    // sglang v0.5.23 kv_cache_configurator.py:2069-2070 enforces page_size=256 on CUDA paged SWA.
+    if (cfg.blockSize != kSglangCudaDsv4PageSize) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "sglang CUDA deepseek-v4.1-flash paged SWA requires model.block_size=256");
+    }
+    if (!cfg.indexerDtype.empty() && ToLowerAscii(cfg.indexerDtype) != "fp4") {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "sglang v0.5.23 deepseek-v4.1-flash low-ratio indexers only support fp4 "
+            "(68 B/slot), got model.indexer_dtype=" +
+                cfg.indexerDtype);
     }
     if (cfg.ppSize > 1) {
         return Status::Error(
@@ -841,7 +887,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 
         const std::uint64_t compressedSlots = static_cast<std::uint64_t>(cfg.blockSize / ratio);
         std::uint64_t kvSliceBytes = 0;
-        auto status = ComputeSglangDsv4PageBytes(headDim, cfg.kvDtype, cfg.sglang.attnBackend,
+        auto status = ComputeSglangDsv4PageBytes(cfg.kvDtype, cfg.sglang.attnBackend,
                                                  compressedSlots, /*isCompressed=*/true,
                                                  kvSliceBytes);
         if (!status.ok()) { return status; }
@@ -863,9 +909,8 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     // Omitted completely when --enable-encoder-swa-bounded-replay (model.sglang.swa_bounded_replay=true).
     if (!cfg.sglang.swaBoundedReplay) {
         std::uint64_t swaSliceBytes = 0;
-        auto status = ComputeSglangDsv4PageBytes(headDim, cfg.kvDtype, cfg.sglang.attnBackend,
-                                                 cfg.blockSize, /*isCompressed=*/false,
-                                                 swaSliceBytes);
+        auto status = ComputeSglangDsv4PageBytes(cfg.kvDtype, cfg.sglang.attnBackend, cfg.blockSize,
+                                                 /*isCompressed=*/false, swaSliceBytes);
         if (!status.ok()) { return status; }
 
         const std::uint32_t draftSwaLayers =
@@ -1017,6 +1062,13 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         }
         return Status::OK();
     }
+    if (key == "model.vllm.bulk_coalesced_main_kv") {
+        if (!ParseStrictBool(val, modelConfig.vllm.bulkCoalescedMainKv)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "invalid model.vllm.bulk_coalesced_main_kv: " + val);
+        }
+        return Status::OK();
+    }
 
     // SGLang exclusive model.sglang.* keys.
     if (key == "model.sglang.use_direct_linker") {
@@ -1081,8 +1133,47 @@ Status ValidateParsedModelConfig(InferenceEngine engine, const KvModelConfig& mo
     return Status::OK();
 }
 
-Status LoadModelLayoutInputFromFile(const std::string& configPath, InferenceEngine& engine,
-                                    int& offsetAlignmentBytes, KvModelConfig& modelConfig)
+Status ParseNamespaceValueSizes(std::string_view value,
+                                std::unordered_map<std::string, std::size_t>& outSizes,
+                                std::vector<std::string>* outOrder)
+{
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        const std::size_t comma = value.find(',', start);
+        const std::string entry = TrimView(
+            comma == std::string::npos ? value.substr(start) : value.substr(start, comma - start));
+        if (!entry.empty()) {
+            const std::size_t colon = entry.rfind(':');
+            const std::string namespaceName =
+                colon == std::string::npos
+                    ? std::string{}
+                    : TrimView(std::string_view(entry).substr(0, colon));
+            const std::string sizeStr =
+                colon == std::string::npos
+                    ? std::string{}
+                    : TrimView(std::string_view(entry).substr(colon + 1));
+            std::size_t bytes = 0;
+            const auto* end = sizeStr.data() + sizeStr.size();
+            const auto [rest, err] = std::from_chars(sizeStr.data(), end, bytes);
+            if (colon == std::string::npos || namespaceName.empty() || sizeStr.empty() ||
+                err != std::errc{} || rest != end || bytes == 0) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "invalid namespace size: " + entry);
+            }
+            if (!outSizes.emplace(namespaceName, bytes).second) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "duplicate namespace: " + namespaceName);
+            }
+            if (outOrder != nullptr) { outOrder->push_back(namespaceName); }
+        }
+        if (comma == std::string::npos) { break; }
+        start = comma + 1;
+    }
+    return Status::OK();
+}
+
+Status LoadModelLayoutInputFromFile(const std::string& configPath, KvClientConfig& outConfig,
+                                    std::vector<std::string>* outManualOrder)
 {
     std::ifstream file(configPath);
     if (!file.is_open()) {
@@ -1090,9 +1181,8 @@ Status LoadModelLayoutInputFromFile(const std::string& configPath, InferenceEngi
                              "failed to open config file: " + configPath);
     }
 
-    engine = InferenceEngine::GENERIC;
-    offsetAlignmentBytes = kAlignmentBytes;
-    modelConfig = KvModelConfig{};
+    outConfig = KvClientConfig{};
+    if (outManualOrder != nullptr) { outManualOrder->clear(); }
     ModelConfigParseTracker tracker;
 
     std::string line;
@@ -1106,32 +1196,41 @@ Status LoadModelLayoutInputFromFile(const std::string& configPath, InferenceEngi
 
         if (key == "inference.engine") {
             if (val == "vllm_ascend") {
-                engine = InferenceEngine::VLLM_ASCEND;
+                outConfig.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
             } else if (val == "sglang") {
-                engine = InferenceEngine::SGLANG;
+                outConfig.keyResolution.engine = InferenceEngine::SGLANG;
             } else {
-                engine = InferenceEngine::GENERIC;
+                outConfig.keyResolution.engine = InferenceEngine::GENERIC;
             }
             continue;
         }
         if (key == "client.offset_alignment") {
             const auto* end = val.data() + val.size();
-            const auto [rest, err] = std::from_chars(val.data(), end, offsetAlignmentBytes);
-            if (err != std::errc{} || rest != end || offsetAlignmentBytes < 0) {
+            const auto [rest, err] =
+                std::from_chars(val.data(), end, outConfig.offsetAlignmentBytes);
+            if (err != std::errc{} || rest != end || outConfig.offsetAlignmentBytes < 0) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid client.offset_alignment: " + val);
             }
             continue;
         }
+        if (key == "client.namespace_value_sizes") {
+            auto status =
+                ParseNamespaceValueSizes(val, outConfig.namespaceValueSizes, outManualOrder);
+            if (!status.ok()) { return status; }
+            continue;
+        }
 
         bool handled = false;
-        auto status = TryParseModelConfigKey(key, val, modelConfig, tracker, handled);
+        auto status =
+            TryParseModelConfigKey(key, val, outConfig.modelConfig, tracker, handled);
         if (!status.ok()) { return status; }
     }
 
-    auto status = ValidateParsedModelConfig(engine, modelConfig, tracker);
+    auto status =
+        ValidateParsedModelConfig(outConfig.keyResolution.engine, outConfig.modelConfig, tracker);
     if (!status.ok()) { return status; }
-    if (!modelConfig.Enabled()) {
+    if (!outConfig.modelConfig.Enabled()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.name is not configured in " + configPath);
     }
@@ -1270,27 +1369,34 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
                            outOrdered);
 }
 
-Status InitModelOffsetMaps(const KvClientConfig& config,
-                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
-                           const std::string& specsFileOverride)
+Status InitModelOffsetMaps(
+    const KvClientConfig& config,
+    std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+    const std::string& specsFileOverride,
+    std::vector<std::pair<std::string, std::size_t>>* outOrderedValueSizes)
 {
     outOffsetMaps.clear();
+    if (outOrderedValueSizes != nullptr) { outOrderedValueSizes->clear(); }
     if (!config.modelConfig.Enabled()) { return Status::OK(); }
 
-    auto layoutStatus =
-        ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
-                            config.offsetAlignmentBytes, outOffsetMaps, nullptr, specsFileOverride);
+    std::vector<NamespaceOffsetMap> orderedMaps;
+    auto layoutStatus = ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
+                                            config.offsetAlignmentBytes, outOffsetMaps,
+                                            &orderedMaps, specsFileOverride);
     if (!layoutStatus.ok()) { return layoutStatus; }
 
-    for (const auto& [gnsid, nsMap] : outOffsetMaps) {
-        auto [it, inserted] = valueSizesByGnsid.emplace(gnsid, nsMap.valueSizeBytes);
+    for (const auto& nsMap : orderedMaps) {
+        auto [it, inserted] = valueSizesByGnsid.emplace(nsMap.gnsid, nsMap.valueSizeBytes);
         if (!inserted && it->second != nsMap.valueSizeBytes) {
             return Status::Error(
                 StatusCode::INVALID_ARGUMENT,
                 "configured namespace_value_sizes mismatches computed model layout size for '" +
                     nsMap.namespaceName + "': configured=" + std::to_string(it->second) +
                     " computed=" + std::to_string(nsMap.valueSizeBytes));
+        }
+        if (outOrderedValueSizes != nullptr) {
+            outOrderedValueSizes->emplace_back(nsMap.namespaceName, nsMap.valueSizeBytes);
         }
     }
 
@@ -1307,6 +1413,10 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
                 "configured namespace_value_sizes mismatches sglang warmup size for '" +
                     config.modelConfig.baseKvns + "': configured=" + std::to_string(it->second) +
                     " expected=" + std::to_string(kSglangWarmupObjectBytes));
+        }
+        if (outOrderedValueSizes != nullptr) {
+            outOrderedValueSizes->emplace_back(config.modelConfig.baseKvns,
+                                               kSglangWarmupObjectBytes);
         }
     }
     return Status::OK();

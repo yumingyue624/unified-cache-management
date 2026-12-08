@@ -29,6 +29,7 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "key_resolver.h"
 #include "kv_offset_map.h"
@@ -216,7 +217,74 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
         StatusCode::INVALID_ARGUMENT);
 }
 
-TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndFp4)
+TEST(KvOffsetMapTest, Glm52VllmAscendBulkCoalescedBf16MatchesOfficialSegments)
+{
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
+    std::vector<NamespaceOffsetMap> ordered;
+
+    // Mirrors vllm-ascend v0.30.0 tests/ut/distributed/ascend_store/
+    // test_coalesced_cache_transfer.py (scale=3 -> block_size=384, NoPE=512, RoPE=64, BF16):
+    // 1) Coalesced without inter-page gap: Layer 0 main KV is 1 slice [442,368].
+    auto coalescedContig = MakeGlm52VllmConfig(false);
+    coalescedContig.blockSize = 384;
+    coalescedContig.kvDtype = "bf16";
+    coalescedContig.vllm.bulkCoalescedMainKv = true;
+    coalescedContig.vllm.mainKvStrideSplit = false;
+    auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, coalescedContig,
+                                      kAlignmentBytes, mapsByGnsid, &ordered);
+    ASSERT_TRUE(status.ok()) << status.message;
+    ASSERT_EQ(ordered.size(), 1U);
+    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0_pp0");
+    EXPECT_EQ(ordered[0].offsetMap.size(), 78U + 21U * 2U);
+    EXPECT_EQ(ordered[0].offsetMap.at(0U).expectedLength, 442368U);
+    EXPECT_EQ(ordered[0].offsetMap.at(442368U).expectedLength, 49152U);   // L0 indexer K (384*128)
+    EXPECT_EQ(ordered[0].offsetMap.at(491520U).expectedLength, 768U);     // L0 indexer scale (384*2)
+
+    // 2) Coalesced with inter-page gap: Layer 0 main KV is 3 slices [147,456, 147,456, 147,456].
+    auto coalescedPaged = coalescedContig;
+    coalescedPaged.vllm.mainKvStrideSplit = true;
+    status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, coalescedPaged, kAlignmentBytes,
+                                 mapsByGnsid, &ordered);
+    ASSERT_TRUE(status.ok()) << status.message;
+    ASSERT_EQ(ordered.size(), 1U);
+    EXPECT_EQ(ordered[0].offsetMap.size(), 78U * 3U + 21U * 2U);
+    EXPECT_EQ(ordered[0].offsetMap.at(0U).expectedLength, 147456U);
+    EXPECT_EQ(ordered[0].offsetMap.at(147456U).expectedLength, 147456U);
+    EXPECT_EQ(ordered[0].offsetMap.at(294912U).expectedLength, 147456U);
+    EXPECT_EQ(ordered[0].offsetMap.at(442368U).expectedLength, 49152U);
+
+    // 3) Separate-storage bulk (bulk_coalesced_main_kv=false): Layer 0 main KV is [393,216, 49,152].
+    auto separateBulk = coalescedContig;
+    separateBulk.vllm.bulkCoalescedMainKv = false;
+    status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, separateBulk, kAlignmentBytes,
+                                 mapsByGnsid, &ordered);
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_EQ(ordered[0].offsetMap.at(0U).expectedLength, 393216U);
+    EXPECT_EQ(ordered[0].offsetMap.at(393216U).expectedLength, 49152U);
+
+    // 4) Guardrails: rejected on layerwise, scale==1 (block_size=128), and single-tensor c8.
+    auto badLayerwise = coalescedContig;
+    badLayerwise.vllm.useLayerwise = true;
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badLayerwise, kAlignmentBytes,
+                                  mapsByGnsid)
+                  .code,
+              StatusCode::INVALID_ARGUMENT);
+
+    auto badScale1 = coalescedContig;
+    badScale1.blockSize = 128;
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badScale1, kAlignmentBytes,
+                                  mapsByGnsid)
+                  .code,
+              StatusCode::INVALID_ARGUMENT);
+
+    auto badC8 = coalescedContig;
+    badC8.kvDtype = "c8";
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badC8, kAlignmentBytes, mapsByGnsid).code,
+        StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
     std::vector<NamespaceOffsetMap> ordered;
@@ -242,14 +310,28 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndFp4)
     EXPECT_EQ(ordered[1].offsetMap.at(650496U).asuOffset, 670208U);
 
     // TRTLLM / prims_ts / tilelang backend: raw FP8 576 B/token -> 36,864 B/slice @ 64 tokens;
-    // FP4 indexer: 68 B/token -> 4,352 B/slice @ 64 tokens.
+    // Indexer stays FP8 E4M3 (132 B/token -> 8,448 B/slice @ 64 tokens).
     cfg.sglang.attnBackend = "trtllm";
-    cfg.indexerDtype = "fp4";
     status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kAlignmentBytes, mapsByGnsid,
                                  &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
     EXPECT_EQ(ordered[0].valueSizeBytes, 78U * 36864U);
-    EXPECT_EQ(ordered[1].valueSizeBytes, 77U * 4608U + 4352U);
+    EXPECT_EQ(ordered[1].valueSizeBytes, 678656U);
+
+    // sglang v0.5.23 IndexKeyCache for GLM DSA does not support FP4 indexer (132 B/tok only).
+    auto badFp4Idx = cfg;
+    badFp4Idx.indexerDtype = "fp4";
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, badFp4Idx, kAlignmentBytes, mapsByGnsid)
+                  .code,
+              StatusCode::UNSUPPORTED);
+
+    // sglang v0.5.23 CUDA DSA physical page size must be 64 (rejects vLLM's 128).
+    auto badBlockSize = MakeGlm52SglangConfig();
+    badBlockSize.blockSize = 128;
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, badBlockSize, kAlignmentBytes,
+                                  mapsByGnsid)
+                  .code,
+              StatusCode::INVALID_ARGUMENT);
 
     // SGLang PP=4 remainder-to-back partition: [19, 19, 20, 20] layers across pp0..pp3.
     auto ppCfg = MakeGlm52SglangConfig();
@@ -380,14 +462,21 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
                   .code,
               StatusCode::UNSUPPORTED);
 
-    // 5) SGLang Direct Linker (GPU page_size=256, KVLayout.V4): exact PoolName namespaces,
-    //    C1=1 layer ([20]), C2=3 layers ([2,8,14], 128 slots), SWA=40 layers, FP4 forced indexer.
+    // 5) SGLang Direct Linker (GPU page_size=256): bare fp8/fp8_e4m3 + flashmla is rejected
+    //    because runtime GPU/env selects between V4 (149,760 B) and V41/V41_FP4 (73,728 B).
     KvModelConfig sglangCfg;
     sglangCfg.name = "deepseek-v4.1-flash";
     sglangCfg.baseKvns = "tenant-a";
     sglangCfg.blockSize = 256;
     sglangCfg.kvDtype = "fp8_e4m3";
     sglangCfg.sglang.useDirectLinker = true;
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes, mapsByGnsid)
+                  .code,
+              StatusCode::INVALID_ARGUMENT);
+
+    // Explicit KVLayout.V4: C1=1 layer ([20]), C2=3 layers ([2,8,14], 128 slots), SWA=40 layers,
+    // FP4 forced indexer.
+    sglangCfg.kvDtype = "v4";
     status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes, mapsByGnsid,
                                  &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
@@ -408,7 +497,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     EXPECT_EQ(ordered[4].offsetMap.size(), 40U);
     EXPECT_EQ(ordered[4].valueSizeBytes, 6000384U);
 
-    // 6) SGLang V41 layout + swa_bounded_replay=true omits SWA; PP>1 is unsupported.
+    // 6) SGLang V41 (auto FP4 compressed) & V41_FP8 (FP8 compressed) + swa_bounded_replay=true.
     sglangCfg.kvDtype = "v41";
     sglangCfg.sglang.swaBoundedReplay = true;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes,
@@ -417,6 +506,36 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     ASSERT_EQ(ordered.size(), 4U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 73728U);       // V41_FP4 C1 (256 slots)
     EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 36864U);  // V41_FP4 C2 (128 slots)
+
+    sglangCfg.kvDtype = "v41_fp8";
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes,
+                                    mapsByGnsid, &ordered)
+                    .ok());
+    EXPECT_EQ(ordered[0].valueSizeBytes, 135168U);      // V41 FP8 C1 (256 * 528 = 135,168)
+    EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 67584U);  // V41 FP8 C2 (128 * 528 = 67,584)
+
+    // 7) SGLang CUDA DSV4.1 enforces page_size=256, fp4-only low-ratio indexers, and rejects
+    //    unsupported NPU/BF16 dtypes & PP>1.
+    auto badCudaPage = sglangCfg;
+    badCudaPage.blockSize = 128;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, badCudaPage, kAlignmentBytes, mapsByGnsid)
+            .code,
+        StatusCode::INVALID_ARGUMENT);
+
+    auto badIdxDtype = sglangCfg;
+    badIdxDtype.indexerDtype = "fp8";
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, badIdxDtype, kAlignmentBytes, mapsByGnsid)
+            .code,
+        StatusCode::UNSUPPORTED);
+
+    auto badNpuDtype = sglangCfg;
+    badNpuDtype.kvDtype = "npu_a5";
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, badNpuDtype, kAlignmentBytes, mapsByGnsid)
+            .code,
+        StatusCode::UNSUPPORTED);
 
     sglangCfg.ppSize = 2;
     EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kAlignmentBytes, mapsByGnsid)
@@ -473,7 +592,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
     }
     EXPECT_EQ(KvClientConfig::LoadFromFile(path, cfg).code, StatusCode::INVALID_ARGUMENT);
 
-    // Valid partitioned config parses cleanly.
+    // Valid partitioned config parses cleanly (including bulk_coalesced_main_kv).
     {
         std::ofstream file(path);
         file << "inference.engine=vllm_ascend\n"
@@ -484,14 +603,67 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
              << "model.kv_dtype=c8\n"
              << "model.pp_size=2\n"
              << "model.pp_layer_counts=40,38\n"
-             << "model.vllm.use_layerwise=true\n";
+             << "model.vllm.use_layerwise=true\n"
+             << "model.vllm.bulk_coalesced_main_kv=false\n";
     }
     ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
     EXPECT_TRUE(cfg.modelConfig.Enabled());
     EXPECT_EQ(cfg.modelConfig.name, "glm-5.2");
+    EXPECT_FALSE(cfg.modelConfig.vllm.bulkCoalescedMainKv);
     ASSERT_EQ(cfg.modelConfig.ppLayerCounts.size(), 2U);
     EXPECT_EQ(cfg.modelConfig.ppLayerCounts[0], 40U);
     EXPECT_EQ(cfg.modelConfig.ppLayerCounts[1], 38U);
+
+    // CLI loader parses client.namespace_value_sizes and shares InitModelOffsetMaps conflict check:
+    // conflicting manual warmup override (tenant-a:8192) is rejected identically by CLI & Init.
+    {
+        std::ofstream file(path);
+        file << "inference.engine=sglang\n"
+             << "client.offset_alignment=512\n"
+             << "client.namespace_value_sizes=tenant-a:8192\n"
+             << "model.name=glm-5.2\n"
+             << "model.base_kvns=tenant-a\n"
+             << "model.block_size=64\n"
+             << "model.kv_dtype=fp8_e4m3\n";
+    }
+    KvClientConfig cliCfg;
+    std::vector<std::string> manualOrder;
+    ASSERT_TRUE(LoadModelLayoutInputFromFile(path, cliCfg, &manualOrder).ok());
+    ASSERT_EQ(manualOrder.size(), 1U);
+    EXPECT_EQ(manualOrder[0], "tenant-a");
+    EXPECT_EQ(cliCfg.namespaceValueSizes.at("tenant-a"), 8192U);
+
+    std::unordered_map<std::uint32_t, std::size_t> cliValueSizes;
+    cliValueSizes.emplace(HashNamespace("tenant-a"), cliCfg.namespaceValueSizes.at("tenant-a"));
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> cliMaps;
+    std::vector<std::pair<std::string, std::size_t>> orderedValueSizes;
+    EXPECT_EQ(InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, "", &orderedValueSizes).code,
+              StatusCode::INVALID_ARGUMENT);
+
+    // Matching manual warmup + extra custom namespace succeeds identically in CLI & Init.
+    {
+        std::ofstream file(path);
+        file << "inference.engine=sglang\n"
+             << "client.offset_alignment=512\n"
+             << "client.namespace_value_sizes=tenant-a:4096,extra-ns:16384\n"
+             << "model.name=glm-5.2\n"
+             << "model.base_kvns=tenant-a\n"
+             << "model.block_size=64\n"
+             << "model.kv_dtype=fp8_e4m3\n";
+    }
+    ASSERT_TRUE(LoadModelLayoutInputFromFile(path, cliCfg, &manualOrder).ok());
+    cliValueSizes.clear();
+    for (const auto& ns : manualOrder) {
+        cliValueSizes.emplace(HashNamespace(ns), cliCfg.namespaceValueSizes.at(ns));
+    }
+    ASSERT_TRUE(
+        InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, "", &orderedValueSizes).ok());
+    ASSERT_EQ(orderedValueSizes.size(), 3U);
+    EXPECT_EQ(orderedValueSizes[0].first, "tenant-a_k_pp0");
+    EXPECT_EQ(orderedValueSizes[1].first, "tenant-a_indexer_pp0");
+    EXPECT_EQ(orderedValueSizes[2].first, "tenant-a");
+    EXPECT_EQ(orderedValueSizes[2].second, 4096U);
+    EXPECT_EQ(cliValueSizes.at(HashNamespace("extra-ns")), 16384U);
 
     std::remove(path.c_str());
 }

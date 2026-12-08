@@ -253,6 +253,10 @@ struct VllmModelOptions {
     std::uint64_t layerwiseMaxTransferBytes{0};
     bool mainKvStrideSplit{false};
     bool indexerStrideSplit{false};
+    // When true on bulk BF16/FP16 with scale > 1 (block_size > 128), mirrors vllm-ascend v0.30.0
+    // pool_worker.py::_get_combined_cache_transfer_segments (coalesces adjacent NoPE+RoPE views
+    // into 1 slice when contiguous, or `scale` physical-page slices when main_kv_stride_split=true).
+    bool bulkCoalescedMainKv{false};
 };
 
 struct SglangModelOptions {

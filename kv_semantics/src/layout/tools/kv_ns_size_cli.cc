@@ -25,8 +25,11 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 #include "kv_offset_map.h"
+#include "namespace_utils.h"
 
 namespace {
 
@@ -70,33 +73,49 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    kv::InferenceEngine engine = kv::InferenceEngine::GENERIC;
-    int offsetAlignmentBytes = kv::kAlignmentBytes;
-    kv::KvModelConfig modelConfig;
-    auto status = kv::LoadModelLayoutInputFromFile(configPath, engine, offsetAlignmentBytes,
-                                                   modelConfig);
+    kv::KvClientConfig clientConfig;
+    std::vector<std::string> manualOrder;
+    auto status = kv::LoadModelLayoutInputFromFile(configPath, clientConfig, &manualOrder);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
         return 1;
     }
 
+    // Mirror KvClientImpl::Init: seed manual client.namespace_value_sizes first (checking hash
+    // collisions) and run the shared InitModelOffsetMaps merge + conflict-validation path so CLI
+    // and runtime Init agree identically on every config file.
+    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid;
+    for (const auto& namespaceName : manualOrder) {
+        const std::size_t bytes = clientConfig.namespaceValueSizes.at(namespaceName);
+        auto [it, inserted] = valueSizesByGnsid.emplace(kv::HashNamespace(namespaceName), bytes);
+        if (!inserted && it->second != bytes) {
+            std::cerr << "Error: namespace hash collision with conflicting sizes: "
+                      << namespaceName << "\n";
+            return 1;
+        }
+    }
+
     std::unordered_map<std::uint32_t, kv::NamespaceOffsetMap> offsetMapsByGnsid;
-    std::vector<kv::NamespaceOffsetMap> orderedMaps;
-    status = kv::ComputeKvOffsetMaps(engine, modelConfig, offsetAlignmentBytes, offsetMapsByGnsid,
-                                     &orderedMaps);
+    std::vector<std::pair<std::string, std::size_t>> orderedValueSizes;
+    status = kv::InitModelOffsetMaps(clientConfig, valueSizesByGnsid, offsetMapsByGnsid, "",
+                                     &orderedValueSizes);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
         return 1;
     }
 
     // stdout strictly emits ONLY '<namespace>:<value_size>' lines.
-    for (const auto& nsMap : orderedMaps) {
-        std::cout << nsMap.namespaceName << ":" << nsMap.valueSizeBytes << "\n";
+    std::unordered_set<std::uint32_t> emittedGnsids;
+    emittedGnsids.reserve(orderedValueSizes.size() + manualOrder.size());
+    for (const auto& [nsName, valueSize] : orderedValueSizes) {
+        if (emittedGnsids.insert(kv::HashNamespace(nsName)).second) {
+            std::cout << nsName << ":" << valueSize << "\n";
+        }
     }
-    // Mirror InitModelOffsetMaps: sglang v0.5.23 MooncakeStore.__init__ unconditionally runs
-    // warmup() with a 4096-byte object on baseKvns.
-    if (engine == kv::InferenceEngine::SGLANG && !modelConfig.baseKvns.empty()) {
-        std::cout << modelConfig.baseKvns << ":" << kv::kSglangWarmupObjectBytes << "\n";
+    for (const auto& nsName : manualOrder) {
+        if (emittedGnsids.insert(kv::HashNamespace(nsName)).second) {
+            std::cout << nsName << ":" << clientConfig.namespaceValueSizes.at(nsName) << "\n";
+        }
     }
     return 0;
 }
