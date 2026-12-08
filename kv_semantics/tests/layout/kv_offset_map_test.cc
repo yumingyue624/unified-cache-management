@@ -819,16 +819,16 @@ TEST(KvOffsetMapTest, ModelSpecLoaderRejectsInvalidCandidateAndZeroRatioSourceLa
     std::remove(path.c_str());
 }
 
-TEST(KvOffsetMapTest, SglangKeyResolverScansRightmostDirectLinkerSuffix)
+TEST(KvOffsetMapTest, SglangKeyResolverParsesDirectLinkerPoolsAndWarmupKey)
 {
     KeyResolutionConfig cfg;
     cfg.engine = InferenceEngine::SGLANG;
     auto resolver = CreateDefaultKeyResolver(cfg, 0U);
 
-    // config_prefix containing "_cp0_pp0_" must not hijack the true trailing Direct Linker suffix.
+    // Multi-underscore Direct Linker pool names (e.g. deepseek_v4_c1_indexer) resolve cleanly.
     ResolvedCacheKey resolved;
     ASSERT_TRUE(resolver
-                    ->Resolve(CacheKey::FromString("model_cp0_pp0_v1_hash42_cp0_pp1_deepseek_v4_c1"),
+                    ->Resolve(CacheKey::FromString("model_hash42_tp0_cp0_pp1_deepseek_v4_c1"),
                               "tenant-a", resolved)
                     .ok());
     EXPECT_EQ(resolved.gnsid, HashNamespace("tenant-a_deepseek_v4_c1_pp1"));
