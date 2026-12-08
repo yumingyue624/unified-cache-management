@@ -11,8 +11,8 @@
         "indexer_active_layers": 21
       },
       "sglang": {
-        "supports_direct_linker": true,
-        "supports_layerwise": false
+        "supports_layerwise": false,
+        "supports_direct_linker": true
       }
     }
   },
@@ -28,8 +28,8 @@
         "indexer_active_layers": 21
       },
       "sglang": {
-        "supports_direct_linker": true,
-        "supports_layerwise": false
+        "supports_layerwise": false,
+        "supports_direct_linker": true
       }
     }
   },
@@ -52,8 +52,8 @@
         "supports_layerwise": false
       },
       "sglang": {
-        "supports_direct_linker": true,
-        "supports_layerwise": false
+        "supports_layerwise": false,
+        "supports_direct_linker": true
       }
     }
   }
