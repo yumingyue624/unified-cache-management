@@ -45,7 +45,7 @@ public:
     Status ConfigureOffsets(
         const KvClientConfig& config,
         const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
-        const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps = nullptr);
+        std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps = {});
     Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
     void ResetOffsets();
 
@@ -101,7 +101,7 @@ private:
     InferenceEngine engine_{InferenceEngine::GENERIC};
     // Owned by the client and stable from worker startup through join.
     const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
-    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps_{nullptr};
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps_;
     // These maps are only touched by the client worker after initialization.
     CursorMap readCursors_;
     CursorMap writeCursors_;

@@ -90,4 +90,24 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
                            std::vector<NamespaceOffsetMap>* outOrdered = nullptr,
                            const std::string& specsFileOverride = "");
 
+// Client Init helper: builds model offset maps, cross-checks and populates valueSizesByGnsid,
+// and auto-registers SGLang's 4096-byte baseKvns warmup passthrough when not overridden.
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           const std::string& specsFileOverride = "");
+
+// Stateless per-batch O(1) offset aligner with gnsid caching and non-model warmup passthrough.
+// Keeps 512B alignment lookup, exact slice-length verification, and 24-bit wire cap self-contained.
+struct OffsetMapAligner {
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps{nullptr};
+    const std::unordered_map<std::uint32_t, std::size_t>* valueSizes{nullptr};
+    std::uint32_t lastGnsid{0};
+    bool hasCachedGnsid{false};
+    const NamespaceOffsetMap* activeMap{nullptr};
+    std::size_t passthroughLimit{0};
+
+    Status AlignEntry(std::uint32_t gnsid, std::uint32_t& offset, std::uint64_t length);
+};
+
 }  // namespace kv
