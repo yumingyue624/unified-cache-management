@@ -254,7 +254,7 @@ Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entr
         const auto length = entry.buffer.region.size;
         if (activeMap == nullptr) {
             if (passthroughLimit > 0 && entry.offset == 0 && length > 0 &&
-                length <= passthroughLimit) {
+                length <= kMaxIoLength && length <= passthroughLimit) {
                 continue;
             }
             return Status::Error(StatusCode::INVALID_ARGUMENT,
