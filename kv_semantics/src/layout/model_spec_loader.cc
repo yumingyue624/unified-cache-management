@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string_view>
 #include <unordered_set>
@@ -58,7 +59,7 @@ struct JsonValue {
     std::uint64_t uintVal{0};
     std::string strVal;
     std::vector<JsonValue> arrayVal;
-    std::unordered_map<std::string, JsonValue> objectVal;
+    std::map<std::string, JsonValue> objectVal;
 };
 
 class JsonParser {
@@ -241,7 +242,7 @@ private:
     std::size_t pos_{0};
 };
 
-Status ExtractOptionalBool(const std::unordered_map<std::string, JsonValue>& obj,
+Status ExtractOptionalBool(const std::map<std::string, JsonValue>& obj,
                            const std::string& key, bool& out)
 {
     const auto it = obj.find(key);
@@ -254,7 +255,7 @@ Status ExtractOptionalBool(const std::unordered_map<std::string, JsonValue>& obj
     return Status::OK();
 }
 
-Status ExtractOptionalUint32(const std::unordered_map<std::string, JsonValue>& obj,
+Status ExtractOptionalUint32(const std::map<std::string, JsonValue>& obj,
                              const std::string& key, std::uint32_t& out)
 {
     const auto it = obj.find(key);
@@ -268,7 +269,7 @@ Status ExtractOptionalUint32(const std::unordered_map<std::string, JsonValue>& o
     return Status::OK();
 }
 
-Status ExtractOptionalUint32Array(const std::unordered_map<std::string, JsonValue>& obj,
+Status ExtractOptionalUint32Array(const std::map<std::string, JsonValue>& obj,
                                   const std::string& key, std::vector<std::uint32_t>& out)
 {
     const auto it = obj.find(key);
