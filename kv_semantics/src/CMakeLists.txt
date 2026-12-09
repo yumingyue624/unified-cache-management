@@ -3,14 +3,14 @@ find_package(Threads REQUIRED)
 add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/layout/namespace_utils.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/layout/model_spec_loader.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/namespace_utils.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
 )
 add_library(kv_layout SHARED ${KV_LAYOUT_SOURCES})
 target_include_directories(kv_layout
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${CMAKE_CURRENT_SOURCE_DIR}/layout
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
