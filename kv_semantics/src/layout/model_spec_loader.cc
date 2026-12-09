@@ -361,6 +361,8 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     if (!status.ok()) { return status; }
     status = ExtractOptionalUint32(node.objectVal, "index_head_dim", outSpec.indexHeadDim);
     if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "index_kpool", outSpec.indexKpool);
+    if (!status.ok()) { return status; }
     status =
         ExtractOptionalUint32(node.objectVal, "num_key_value_heads", outSpec.numKeyValueHeads);
     if (!status.ok()) { return status; }
@@ -368,6 +370,52 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     if (!status.ok()) { return status; }
     status = ExtractOptionalUint32(node.objectVal, "sliding_window", outSpec.slidingWindow);
     if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "linear_num_heads", outSpec.linearNumHeads);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32(node.objectVal, "linear_head_dim", outSpec.linearHeadDim);
+    if (!status.ok()) { return status; }
+    status =
+        ExtractOptionalUint32(node.objectVal, "linear_conv_kernel_dim", outSpec.linearConvKernelDim);
+    if (!status.ok()) { return status; }
+    status =
+        ExtractOptionalUint32Array(node.objectVal, "full_attn_layer_ids", outSpec.fullAttnLayerIds);
+    if (!status.ok()) { return status; }
+    status = ExtractOptionalUint32Array(node.objectVal, "linear_layer_ids", outSpec.linearLayerIds);
+    if (!status.ok()) { return status; }
+    if (!outSpec.fullAttnLayerIds.empty() || !outSpec.linearLayerIds.empty()) {
+        std::unordered_set<std::uint32_t> seenLayers;
+        seenLayers.reserve(outSpec.fullAttnLayerIds.size() + outSpec.linearLayerIds.size());
+        auto validateLayerList = [&](const std::vector<std::uint32_t>& layers,
+                                     const char* fieldName) -> Status {
+            for (const std::uint32_t layer : layers) {
+                if (layer >= outSpec.numHiddenLayers) {
+                    return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                         std::string(fieldName) + " contains out-of-range layer " +
+                                             std::to_string(layer) + " for model '" + rawName +
+                                             "'");
+                }
+                if (!seenLayers.insert(layer).second) {
+                    return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                         std::string(fieldName) +
+                                             " contains duplicate or overlapping layer " +
+                                             std::to_string(layer) + " for model '" + rawName +
+                                             "'");
+                }
+            }
+            return Status::OK();
+        };
+        status = validateLayerList(outSpec.fullAttnLayerIds, "full_attn_layer_ids");
+        if (!status.ok()) { return status; }
+        status = validateLayerList(outSpec.linearLayerIds, "linear_layer_ids");
+        if (!status.ok()) { return status; }
+        if (seenLayers.size() != outSpec.numHiddenLayers) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "full_attn_layer_ids and linear_layer_ids must partition all num_hidden_layers "
+                "for model '" +
+                    rawName + "'");
+        }
+    }
     status = ExtractOptionalUint32Array(node.objectVal, "compress_ratios", outSpec.compressRatios);
     if (!status.ok()) { return status; }
     status =

@@ -45,15 +45,21 @@ struct EngineCapabilitySpec {
 // Pure declarative model architecture, geometry, and supported engines (Layer 1).
 struct ModelGeometrySpec {
     std::string name;
-    std::string arch;  // Explicit KV architecture family, e.g. "dsa" / "dsv4"
+    std::string arch;  // Explicit KV architecture family, e.g. "dsa" / "dsv4" / "hybrid_kda_dsa"
     std::uint32_t numHiddenLayers{0};
     std::uint32_t numNextnPredictLayers{0};
     std::uint32_t kvLoraRank{0};
     std::uint32_t qkRopeHeadDim{0};
     std::uint32_t indexHeadDim{0};
+    std::uint32_t indexKpool{1};
     std::uint32_t numKeyValueHeads{0};
     std::uint32_t headDim{0};
     std::uint32_t slidingWindow{0};
+    std::uint32_t linearNumHeads{0};
+    std::uint32_t linearHeadDim{0};
+    std::uint32_t linearConvKernelDim{0};
+    std::vector<std::uint32_t> fullAttnLayerIds;
+    std::vector<std::uint32_t> linearLayerIds;
     std::vector<std::uint32_t> compressRatios;
     std::vector<std::uint32_t> kvSourceLayerIds;
     std::optional<std::uint32_t> candidateSourceLayerId;
