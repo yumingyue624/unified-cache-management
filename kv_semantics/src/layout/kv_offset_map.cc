@@ -28,6 +28,7 @@
 #include <charconv>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -972,6 +973,208 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     return Status::OK();
 }
 
+// GLM-5.3-Flash (glm5_next) vLLM-Ascend v0.30.0 hybrid KDA (Mamba) + NoPE DSA KPool bulk layout.
+// Mirrors vllm_ascend@v0.30.0 models/glm5next/{cache_config.py,attention.py,kda.py,kv_cache.py},
+// patch/platform/patch_mamba_config.py, worker/model_runner_v1.py, and pool_worker.py.
+Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                              const EngineCapabilitySpec& /*engineSpec*/,
+                              std::vector<NamespaceSlicePlan>& outPlans)
+{
+    if (cfg.baseKvns.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
+    }
+    if (cfg.kvDtype.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_dtype is required");
+    }
+    if (cfg.ppSize > 1) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "vllm_ascend v0.30.0 hybrid_kda_dsa (glm-5.3-flash) only supports model.pp_size=1");
+    }
+    if (cfg.vllm.layerwiseMaxTransferBytes > 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.layerwise_max_transfer_bytes is only supported when "
+            "model.vllm.use_layerwise=true");
+    }
+    if (cfg.vllm.bulkCoalescedMainKv) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.bulk_coalesced_main_kv is not applicable to NoPE hybrid_kda_dsa "
+            "(single main MLA tensor per layer)");
+    }
+    if (cfg.vllm.mtpLayers > spec.numNextnPredictLayers) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.vllm.mtp_layers exceeds model num_nextn_predict_layers");
+    }
+    if (spec.kvLoraRank == 0 || spec.qkRopeHeadDim != 0 || spec.indexHeadDim == 0 ||
+        spec.indexKpool <= 1 || spec.linearNumHeads == 0 || spec.linearHeadDim == 0 ||
+        spec.linearConvKernelDim < 2 || spec.fullAttnLayerIds.empty() ||
+        spec.linearLayerIds.empty()) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "hybrid_kda_dsa model-configs.json requires kv_lora_rank, qk_rope_head_dim=0, "
+            "index_head_dim, index_kpool>1, linear_num_heads, linear_head_dim, "
+            "linear_conv_kernel_dim>=2, full_attn_layer_ids, and linear_layer_ids");
+    }
+    if (cfg.tpSize == 0 || spec.linearNumHeads % cfg.tpSize != 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.tp_size must be a positive divisor of linear_num_heads (" +
+                std::to_string(spec.linearNumHeads) + "), got " + std::to_string(cfg.tpSize));
+    }
+
+    // Glm5NextIndexerCache always stores BF16 compressed K vectors without quantization scales
+    // (vllm_ascend/models/glm5next/attention.py:101-108).
+    if (!cfg.indexerDtype.empty()) {
+        const std::string idxDtype = ToLowerAscii(cfg.indexerDtype);
+        if (idxDtype != "bf16" && idxDtype != "bfloat16") {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "vllm_ascend v0.30.0 hybrid_kda_dsa compressed indexer cache only supports "
+                "bf16/bfloat16, got model.indexer_dtype=" +
+                    cfg.indexerDtype);
+        }
+    }
+
+    // Main NoPE MLA (qk_rope_head_dim=0) per-token bytes (model_runner_v1.py:6371-6388):
+    // empty RoPE view is dropped by pool_worker.py::_as_cache_tuple, leaving 1 tensor per layer.
+    const std::string dtype = ToLowerAscii(cfg.kvDtype);
+    std::uint64_t mainPerTok = 0;
+    bool isC8Packed = false;
+    if (dtype == "bf16" || dtype == "fp16" || dtype == "bfloat16" || dtype == "float16") {
+        mainPerTok = static_cast<std::uint64_t>(spec.kvLoraRank) * 2ULL;
+    } else if (dtype == "c8" || dtype == "int8" || dtype == "fp8" || dtype == "fp8_e4m3") {
+        if (spec.kvLoraRank % 128U != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "hybrid_kda_dsa C8 requires kv_lora_rank divisible by 128");
+        }
+        // get_sfa_qsfa_packed_head_dim(kv_lora_rank, 0) = kv_lora_rank + (kv_lora_rank/128)*4.
+        mainPerTok = static_cast<std::uint64_t>(spec.kvLoraRank) +
+                     static_cast<std::uint64_t>(spec.kvLoraRank / 128U) * 4ULL;
+        isC8Packed = true;
+    } else if (dtype == "turboquant_4bit_nc") {
+        if (spec.kvLoraRank % 2U != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "turboquant_4bit_nc requires even kv_lora_rank");
+        }
+        // get_tq_fused_slot_bytes(kv_lora_rank, 0) = kv_lora_rank / 2 + 2.
+        mainPerTok = static_cast<std::uint64_t>(spec.kvLoraRank / 2U) + 2ULL;
+    } else {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "unsupported vllm_ascend hybrid_kda_dsa model.kv_dtype: " +
+                                 cfg.kvDtype);
+    }
+
+    // KDA Mamba state per layer per TP rank (kda.py:112-165):
+    //   conv_state:      (3 * linear_num_heads * linear_head_dim / tp_size) * (K-1+num_spec) * 2B
+    //   recurrent_state: (linear_num_heads / tp_size) * linear_head_dim^2 * 4B (FP32)
+    const std::uint64_t localLinearHeads = static_cast<std::uint64_t>(spec.linearNumHeads / cfg.tpSize);
+    const std::uint64_t localConvDim =
+        3ULL * localLinearHeads * static_cast<std::uint64_t>(spec.linearHeadDim);
+    const std::uint64_t convWidth =
+        static_cast<std::uint64_t>(spec.linearConvKernelDim - 1U + cfg.vllm.mtpLayers);
+    const std::uint64_t convSliceBytes = localConvDim * convWidth * 2ULL;
+    const std::uint64_t recurrentSliceBytes = localLinearHeads *
+                                              static_cast<std::uint64_t>(spec.linearHeadDim) *
+                                              static_cast<std::uint64_t>(spec.linearHeadDim) * 4ULL;
+    const std::uint64_t mambaRawPageBytes = convSliceBytes + recurrentSliceBytes;
+
+    // patch_mamba_config.py:121-137 aligns block_size to lcm(128, index_kpool * 16) and ensures
+    // main MLA page covers mamba_raw_page_size; C8 further caps block_size to that exact cover.
+    const std::uint32_t alignmentTokens = std::lcm(kVllmKernelBlockSize, spec.indexKpool * 16U);
+    const std::uint64_t minTokens = (mambaRawPageBytes + mainPerTok - 1ULL) / mainPerTok;
+    const std::uint64_t minAlignedBlockSize =
+        ((minTokens + alignmentTokens - 1ULL) / alignmentTokens) * alignmentTokens;
+
+    if (cfg.blockSize == 0 || cfg.blockSize % alignmentTokens != 0 ||
+        cfg.blockSize % spec.indexKpool != 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "vllm_ascend hybrid_kda_dsa requires model.block_size as positive multiple of " +
+                std::to_string(alignmentTokens) + " (effective minimum for tp_size=" +
+                std::to_string(cfg.tpSize) + ", kv_dtype=" + cfg.kvDtype + " is " +
+                std::to_string(minAlignedBlockSize) + ")");
+    }
+    if (isC8Packed && static_cast<std::uint64_t>(cfg.blockSize) != minAlignedBlockSize) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "vllm_ascend v0.30.0 hybrid_kda_dsa C8 sets effective model.block_size=" +
+                std::to_string(minAlignedBlockSize) + " for tp_size=" + std::to_string(cfg.tpSize) +
+                ", got " + std::to_string(cfg.blockSize));
+    }
+    if (static_cast<std::uint64_t>(cfg.blockSize) < minAlignedBlockSize) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "vllm_ascend v0.30.0 hybrid_kda_dsa requires model.block_size >= " +
+                std::to_string(minAlignedBlockSize) + " for tp_size=" + std::to_string(cfg.tpSize) +
+                ", kv_dtype=" + cfg.kvDtype + ", got " + std::to_string(cfg.blockSize));
+    }
+
+    const std::uint32_t scale = cfg.blockSize / kVllmKernelBlockSize;
+    const std::uint32_t mainStrideSegments = cfg.vllm.mainKvStrideSplit ? scale : 1U;
+    const std::uint32_t idxStrideSegments = cfg.vllm.indexerStrideSplit ? scale : 1U;
+    const std::uint64_t mainSliceBytes = mainPerTok * static_cast<std::uint64_t>(cfg.blockSize);
+    const std::uint64_t idxSliceBytes = static_cast<std::uint64_t>(cfg.blockSize / spec.indexKpool) *
+                                        static_cast<std::uint64_t>(spec.indexHeadDim) * 2ULL;
+
+    constexpr std::uint32_t kPpRank = 0U;
+    auto formatGroupNs = [&](std::uint32_t groupId) {
+        return FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(groupId), kPpRank);
+    };
+
+    outPlans.clear();
+
+    // group0: Full-history NoPE MLA + BF16 compressed KPool Indexer across all DSA layers + MTP.
+    // Verified lexicographical order inside each layer (pool_worker.py:1123):
+    //   ".self_attn.attn" < ".self_attn.indexer.k_cache".
+    const std::size_t totalDsaLayers = spec.fullAttnLayerIds.size() + cfg.vllm.mtpLayers;
+    NamespaceSlicePlan dsaGroup;
+    dsaGroup.namespaceName = formatGroupNs(0U);
+    for (std::size_t i = 0; i < totalDsaLayers; ++i) {
+        AppendSegments(mainSliceBytes, mainStrideSegments, /*maxBytes=*/0ULL, dsaGroup.sliceLengths);
+        AppendSegments(idxSliceBytes, idxStrideSegments, /*maxBytes=*/0ULL, dsaGroup.sliceLengths);
+    }
+    outPlans.emplace_back(std::move(dsaGroup));
+
+    // group1 (AscendIndexerKPoolTailSpec) has prefix_cacheable=False in vLLM-Ascend and is never
+    // stored/loaded in Mooncake, while still occupying group_id=1.
+
+    // Mamba KDA groups (group2..): recover max consecutive linear run length and round-robin
+    // partition sorted linear layers across groups (glm5next/cache_config.py:315-331).
+    // For GLM-5.3-Flash (34 KDA layers, max_run_length=3): group2=12L, group3=11L, group4=11L.
+    std::vector<std::uint32_t> sortedLinear = spec.linearLayerIds;
+    std::sort(sortedLinear.begin(), sortedLinear.end());
+    std::uint32_t maxRunLength = 1U;
+    std::uint32_t currentRun = 1U;
+    for (std::size_t i = 1; i < sortedLinear.size(); ++i) {
+        if (sortedLinear[i] == sortedLinear[i - 1] + 1U) {
+            ++currentRun;
+            if (currentRun > maxRunLength) { maxRunLength = currentRun; }
+        } else {
+            currentRun = 1U;
+        }
+    }
+
+    for (std::uint32_t offset = 0; offset < maxRunLength; ++offset) {
+        const std::size_t groupLayers =
+            (sortedLinear.size() > offset)
+                ? ((sortedLinear.size() - 1U - offset) / maxRunLength + 1U)
+                : 0U;
+        if (groupLayers == 0U) { continue; }
+        NamespaceSlicePlan mambaGroup;
+        mambaGroup.namespaceName = formatGroupNs(2U + offset);
+        mambaGroup.sliceLengths.reserve(groupLayers * 2U);
+        for (std::size_t i = 0; i < groupLayers; ++i) {
+            mambaGroup.sliceLengths.push_back(convSliceBytes);
+            mambaGroup.sliceLengths.push_back(recurrentSliceBytes);
+        }
+        outPlans.emplace_back(std::move(mambaGroup));
+    }
+
+    return Status::OK();
+}
+
 using LayoutExpander = Status (*)(const ModelGeometrySpec&, const KvModelConfig&,
                                   const EngineCapabilitySpec&, std::vector<NamespaceSlicePlan>&);
 
@@ -980,6 +1183,7 @@ LayoutExpander ResolveLayoutExpander(InferenceEngine engine, std::string_view ar
     if (engine == InferenceEngine::VLLM_ASCEND) {
         if (arch == "dsa") { return &ExpandVllmDsa; }
         if (arch == "dsv4") { return &ExpandVllmDsv4; }
+        if (arch == "hybrid_kda_dsa") { return &ExpandVllmHybridKdaDsa; }
         return nullptr;
     }
     if (engine == InferenceEngine::SGLANG) {
