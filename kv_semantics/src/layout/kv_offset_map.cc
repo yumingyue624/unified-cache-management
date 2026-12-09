@@ -1037,14 +1037,32 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig
         }
     }
 
-    // Main NoPE MLA (qk_rope_head_dim=0) per-token bytes (model_runner_v1.py:6371-6388):
-    // empty RoPE view is dropped by pool_worker.py::_as_cache_tuple, leaving 1 tensor per layer.
+    // Main NoPE MLA (qk_rope_head_dim=0) per-token bytes (model_runner_v1.py:6371-6388,
+    // ascend_config.py:928, patch_mamba_config.py:34, platform.py:511-512):
+    // - empty RoPE view is dropped by pool_worker.py::_as_cache_tuple, leaving 1 tensor per layer.
+    // - ONLY "int8"/"c8" (A2/A3/A5) and "fp8" (requires FP8_ATTENTION, i.e. hardware_profile=a5)
+    //   use C8-packed 528 B/tok. "fp8_e4m3" is NOT a C8 alias in vllm-ascend v0.30.0, and
+    //   turboquant_4bit_nc is rejected for glm5_next by turboquant/config.py::validate_turboquant.
     const std::string dtype = ToLowerAscii(cfg.kvDtype);
+    const std::string hw =
+        cfg.vllm.hardwareProfile.empty() ? "a2_a3" : ToLowerAscii(cfg.vllm.hardwareProfile);
+    if (hw != "a2_a3" && hw != "a5") {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "unsupported model.vllm.hardware_profile for hybrid_kda_dsa: " +
+                                 cfg.vllm.hardwareProfile + " (expected a2_a3 or a5)");
+    }
     std::uint64_t mainPerTok = 0;
     bool isC8Packed = false;
     if (dtype == "bf16" || dtype == "fp16" || dtype == "bfloat16" || dtype == "float16") {
         mainPerTok = static_cast<std::uint64_t>(spec.kvLoraRank) * 2ULL;
-    } else if (dtype == "c8" || dtype == "int8" || dtype == "fp8" || dtype == "fp8_e4m3") {
+    } else if (dtype == "c8" || dtype == "int8" || dtype == "fp8") {
+        if (dtype == "fp8" && hw != "a5") {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "vllm_ascend v0.30.0 hybrid_kda_dsa model.kv_dtype=fp8 requires "
+                "HardwareCapability.FP8_ATTENTION (set model.vllm.hardware_profile=a5, or use "
+                "model.kv_dtype=int8/c8 on A2/A3)");
+        }
         if (spec.kvLoraRank % 128U != 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "hybrid_kda_dsa C8 requires kv_lora_rank divisible by 128");
@@ -1053,28 +1071,68 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig
         mainPerTok = static_cast<std::uint64_t>(spec.kvLoraRank) +
                      static_cast<std::uint64_t>(spec.kvLoraRank / 128U) * 4ULL;
         isC8Packed = true;
-    } else if (dtype == "turboquant_4bit_nc") {
-        if (spec.kvLoraRank % 2U != 0) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "turboquant_4bit_nc requires even kv_lora_rank");
-        }
-        // get_tq_fused_slot_bytes(kv_lora_rank, 0) = kv_lora_rank / 2 + 2.
-        mainPerTok = static_cast<std::uint64_t>(spec.kvLoraRank / 2U) + 2ULL;
+    } else if (dtype == "fp8_e4m3") {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "vllm_ascend v0.30.0 hybrid_kda_dsa does not treat fp8_e4m3 as a C8 alias "
+            "(ascend_config.py enables SFA C8 only for int8/fp8); use int8/c8 on A2/A3 or "
+            "fp8 with model.vllm.hardware_profile=a5");
     } else {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "unsupported vllm_ascend hybrid_kda_dsa model.kv_dtype: " +
                                  cfg.kvDtype);
     }
 
+    // Speculative decoding on GLM-5.3-Flash (mtp.py:112,163 + kda.py:131,150-152):
+    // - Glm5NextMultiTokenPredictor reuses `mtp_layers` physical DSA layer(s) across steps
+    //   (<= num_nextn_predict_layers=1), while KDA conv_state width grows with
+    //   `num_speculative_tokens` (up to KDA_MAX_RECURRENT_TOKENS - 1 = 7).
+    constexpr std::uint32_t kKdaMaxSpeculativeTokens = 7U;
+    if (cfg.vllm.numSpeculativeTokens > 0U && cfg.vllm.mtpLayers == 0U) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.mtp_layers must be > 0 (e.g. 1) when "
+            "model.vllm.num_speculative_tokens > 0");
+    }
+    if (cfg.vllm.numSpeculativeTokens > 0U && cfg.vllm.numSpeculativeTokens < cfg.vllm.mtpLayers) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.num_speculative_tokens cannot be smaller than model.vllm.mtp_layers");
+    }
+    const std::uint32_t effectiveNumSpec =
+        (cfg.vllm.numSpeculativeTokens > 0U) ? cfg.vllm.numSpeculativeTokens : cfg.vllm.mtpLayers;
+    if (effectiveNumSpec > kKdaMaxSpeculativeTokens) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "vllm_ascend v0.30.0 GLM KDA supports at most 7 speculative tokens, got " +
+                std::to_string(effectiveNumSpec));
+    }
+
+    // KDA Mamba conv_state dtype (kda.py:117,148 + model.py:879):
+    //   auto/bf16/bfloat16 -> 2 B (BF16); float32/fp32 -> 4 B (FP32).
+    const std::string mambaDtype =
+        cfg.vllm.mambaCacheDtype.empty() ? "auto" : ToLowerAscii(cfg.vllm.mambaCacheDtype);
+    std::uint64_t convElemBytes = 0;
+    if (mambaDtype == "auto" || mambaDtype == "bf16" || mambaDtype == "bfloat16") {
+        convElemBytes = 2ULL;
+    } else if (mambaDtype == "float32" || mambaDtype == "fp32") {
+        convElemBytes = 4ULL;
+    } else {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "unsupported vllm_ascend hybrid_kda_dsa model.vllm.mamba_cache_dtype: " +
+                cfg.vllm.mambaCacheDtype + " (expected auto, bf16/bfloat16, or float32/fp32)");
+    }
+
     // KDA Mamba state per layer per TP rank (kda.py:112-165):
-    //   conv_state:      (3 * linear_num_heads * linear_head_dim / tp_size) * (K-1+num_spec) * 2B
+    //   conv_state:      (3 * linear_num_heads * linear_head_dim / tp_size) * (K-1+num_spec) * elemB
     //   recurrent_state: (linear_num_heads / tp_size) * linear_head_dim^2 * 4B (FP32)
     const std::uint64_t localLinearHeads = static_cast<std::uint64_t>(spec.linearNumHeads / cfg.tpSize);
     const std::uint64_t localConvDim =
         3ULL * localLinearHeads * static_cast<std::uint64_t>(spec.linearHeadDim);
     const std::uint64_t convWidth =
-        static_cast<std::uint64_t>(spec.linearConvKernelDim - 1U + cfg.vllm.mtpLayers);
-    const std::uint64_t convSliceBytes = localConvDim * convWidth * 2ULL;
+        static_cast<std::uint64_t>(spec.linearConvKernelDim - 1U + effectiveNumSpec);
+    const std::uint64_t convSliceBytes = localConvDim * convWidth * convElemBytes;
     const std::uint64_t recurrentSliceBytes = localLinearHeads *
                                               static_cast<std::uint64_t>(spec.linearHeadDim) *
                                               static_cast<std::uint64_t>(spec.linearHeadDim) * 4ULL;
@@ -1292,6 +1350,17 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.mtp_layers: " + val);
         }
+        return Status::OK();
+    }
+    if (key == "model.vllm.num_speculative_tokens") {
+        if (!ParseStrictUint32(val, modelConfig.vllm.numSpeculativeTokens)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "invalid model.vllm.num_speculative_tokens: " + val);
+        }
+        return Status::OK();
+    }
+    if (key == "model.vllm.mamba_cache_dtype") {
+        modelConfig.vllm.mambaCacheDtype = val;
         return Status::OK();
     }
     if (key == "model.vllm.layerwise_max_transfer_bytes") {
