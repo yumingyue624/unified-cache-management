@@ -250,6 +250,12 @@ struct VllmModelOptions {
     bool useLayerwise{true};
     std::string hardwareProfile{"a2_a3"};
     std::uint32_t mtpLayers{0};
+    // Speculative tokens for KDA/Mamba conv_state width (conv_kernel - 1 + num_speculative_tokens).
+    // When 0, defaults to mtpLayers; allows num_speculative_tokens > mtpLayers (e.g. 2 with 1
+    // reused MTP layer on GLM-5.3-Flash, up to KDA_MAX_RECURRENT_TOKENS - 1 = 7).
+    std::uint32_t numSpeculativeTokens{0};
+    // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).
+    std::string mambaCacheDtype{"auto"};
     std::uint64_t layerwiseMaxTransferBytes{0};
     bool mainKvStrideSplit{false};
     bool indexerStrideSplit{false};
