@@ -25,6 +25,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <string>
+#include "json_utils.h"
 #include "model_spec_loader.h"
 #include "namespace_utils.h"
 
@@ -115,6 +116,39 @@ TEST(ModelSpecLoaderTest, RejectsInvalidSchemaAndLayerInvariants)
         const ScopedTempFile f("kv-model-spec-invalid-test.json", json);
         EXPECT_EQ(LoadModelSpecsFromFile(f.path, registry).code, StatusCode::INVALID_ARGUMENT);
     }
+}
+
+TEST(JsonUtilsTest, ParsesValuesExtractsFieldsAndRejectsMalformedJson)
+{
+    JsonValue root;
+    ASSERT_TRUE(ParseJson(R"({"name":"glm\t5","flag":true,"u32":42,"u64":5000000000,"arr":[1,2],"nil":null})",
+                          root)
+                    .ok());
+    ASSERT_EQ(root.type, JsonValue::Type::OBJECT);
+    std::string name;
+    bool flag = false;
+    std::uint32_t u32 = 0;
+    std::uint64_t u64 = 0;
+    std::vector<std::uint32_t> arr;
+    ASSERT_TRUE(ExtractRequiredString(root.objectVal, "name", name).ok());
+    ASSERT_TRUE(ExtractOptionalBool(root.objectVal, "flag", flag).ok());
+    ASSERT_TRUE(ExtractOptionalUint32(root.objectVal, "u32", u32).ok());
+    ASSERT_TRUE(ExtractOptionalUint64(root.objectVal, "u64", u64).ok());
+    ASSERT_TRUE(ExtractOptionalUint32Array(root.objectVal, "arr", arr).ok());
+    EXPECT_EQ(name, "glm\t5");
+    EXPECT_TRUE(flag);
+    EXPECT_EQ(u32, 42U);
+    EXPECT_EQ(u64, 5000000000ULL);
+    EXPECT_EQ(arr, (std::vector<std::uint32_t>{1U, 2U}));
+    EXPECT_EQ(ExtractOptionalUint32(root.objectVal, "u64", u32).code, StatusCode::INVALID_ARGUMENT);
+
+    const char* badJson[] = {R"({"a":01})", R"({"a":1.5})", R"({"a":1,"a":2})",
+                             "{\"a\":\"bad\x01ctrl\"}", R"({"a":1} trailing)"};
+    for (const char* bad : badJson) {
+        EXPECT_EQ(ParseJson(bad, root).code, StatusCode::INVALID_ARGUMENT);
+    }
+    const std::string deep = std::string(70, '[') + std::string(70, ']');
+    EXPECT_EQ(ParseJson(deep, root).code, StatusCode::INVALID_ARGUMENT);
 }
 
 }  // namespace
