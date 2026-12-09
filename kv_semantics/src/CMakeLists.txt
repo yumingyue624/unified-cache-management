@@ -3,15 +3,15 @@ find_package(Threads REQUIRED)
 add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/layout/namespace_utils.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/layout/model_spec_loader.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/layout/kv_offset_map.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/namespace_utils.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
 )
 add_library(kv_layout SHARED ${KV_LAYOUT_SOURCES})
 target_include_directories(kv_layout
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${CMAKE_CURRENT_SOURCE_DIR}/layout
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
@@ -21,7 +21,7 @@ target_compile_definitions(kv_layout PRIVATE
 target_link_libraries(kv_layout PRIVATE ${CMAKE_DL_LIBS})
 set_target_properties(kv_layout PROPERTIES INSTALL_RPATH "$ORIGIN")
 
-add_executable(kv_ns_size_tool ${CMAKE_CURRENT_SOURCE_DIR}/layout/tools/kv_ns_size_cli.cc)
+add_executable(kv_ns_size_tool ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc)
 target_link_libraries(kv_ns_size_tool PRIVATE kv_layout)
 set_target_properties(kv_ns_size_tool PROPERTIES
     BUILD_RPATH "$ORIGIN"
