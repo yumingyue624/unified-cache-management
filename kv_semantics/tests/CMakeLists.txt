@@ -4,6 +4,7 @@ file(GLOB KV_TEST_SOURCE_FILES CONFIGURE_DEPENDS
     *.cc
     client/*.cc
     common/*.cc
+    layout/*.cc
     metrics/*.cc
     transport/*.cc
 )
@@ -17,6 +18,7 @@ target_include_directories(kv.test PRIVATE
 )
 target_link_libraries(kv.test PRIVATE
     kv_client
+    kv_layout
     kv_buffer_runtime
     kv_metrics_standalone
     gtest

@@ -1,0 +1,121 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ * */
+#include <cstdio>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <string>
+#include "model_spec_loader.h"
+#include "namespace_utils.h"
+
+namespace kv {
+namespace {
+
+struct ScopedTempFile {
+    std::string path;
+    ScopedTempFile(std::string p, const std::string& content) : path(std::move(p))
+    {
+        std::ofstream file(path);
+        file << content;
+    }
+    ~ScopedTempFile() { std::remove(path.c_str()); }
+};
+
+TEST(NamespaceUtilsTest, FormatsAndHashesDeterministically)
+{
+    EXPECT_EQ(FormatNamespaceName("tenant-a"), "tenant-a");
+    EXPECT_EQ(FormatNamespaceName("tenant-a", "group0"), "tenant-a_group0");
+    EXPECT_EQ(FormatNamespaceName("tenant-a", std::nullopt, 2U), "tenant-a_pp2");
+    EXPECT_EQ(FormatNamespaceName("tenant-a", "indexer", 0U), "tenant-a_indexer_pp0");
+    EXPECT_EQ(HashNamespace("tenant-a"), HashNamespace("tenant-a"));
+    EXPECT_NE(HashNamespace("tenant-a"), HashNamespace("tenant-b"));
+}
+
+TEST(ModelSpecLoaderTest, ResolvesArchGeometryAndOrthogonalEngineCapabilities)
+{
+    const ScopedTempFile specFile("kv-model-spec-valid-test.json", R"({
+  "demo-dsa": {"arch":"dsa","num_hidden_layers":6,"num_nextn_predict_layers":1,
+    "kv_lora_rank":512,"qk_rope_head_dim":64,"index_head_dim":128,
+    "engines":{"vllm_ascend":{"supports_layerwise":true,"indexer_layer_indices":[0,2,5]},
+               "sglang":{"supports_layerwise":false,"supports_direct_linker":true}}},
+  "demo-dsv4": {"arch":"dsv4","num_hidden_layers":4,"head_dim":512,"index_head_dim":128,
+    "compress_ratios":[0,2,2,1],"kv_source_layer_ids":[1,3],"candidate_source_layer_id":3,
+    "engines":{"vllm_ascend":{"supports_layerwise":false}}}
+})");
+
+    KvModelConfig cfg;
+    cfg.name = "DEMO-DSA";
+    ModelGeometrySpec spec;
+    EngineCapabilitySpec engineSpec;
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, engineSpec, specFile.path).ok());
+    EXPECT_EQ(spec.arch, "dsa");
+    EXPECT_EQ(spec.numHiddenLayers, 6U);
+    EXPECT_TRUE(engineSpec.supportsLayerwise);
+    EXPECT_EQ(engineSpec.indexerLayerIndices, (std::vector<std::uint32_t>{0U, 2U, 5U}));
+
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, engineSpec, specFile.path).ok());
+    EXPECT_TRUE(engineSpec.supportsDirectLinker);
+    EXPECT_FALSE(engineSpec.supportsLayerwise);
+
+    cfg.sglang.useDirectLinker = false;
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, engineSpec, specFile.path).code,
+              StatusCode::UNSUPPORTED);
+
+    KvModelConfig dsv4Cfg;
+    dsv4Cfg.name = "demo-dsv4";
+    dsv4Cfg.vllm.useLayerwise = true;
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Cfg, spec, engineSpec, specFile.path).code,
+              StatusCode::UNSUPPORTED);
+    dsv4Cfg.vllm.useLayerwise = false;
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Cfg, spec, engineSpec, specFile.path).ok());
+    ASSERT_TRUE(spec.candidateSourceLayerId.has_value());
+    EXPECT_EQ(*spec.candidateSourceLayerId, 3U);
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, dsv4Cfg, spec, engineSpec, specFile.path).code,
+              StatusCode::UNSUPPORTED);
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::GENERIC, dsv4Cfg, spec, engineSpec, specFile.path).code,
+              StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(ModelSpecLoaderTest, RejectsInvalidSchemaAndLayerInvariants)
+{
+    ModelSpecRegistry registry;
+    const char* badSpecs[] = {
+        R"({"a":{"arch":"dsv4","num_hidden_layers":4,"compress_ratios":[0,2,2,1],
+            "kv_source_layer_ids":[1,2],"candidate_source_layer_id":3,
+            "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
+        R"({"b":{"arch":"dsv4","num_hidden_layers":4,"compress_ratios":[0,2,2,1],
+            "kv_source_layer_ids":[0,2],"engines":{"sglang":{"supports_direct_linker":true}}}})",
+        R"({"c":{"arch":"dsa","num_hidden_layers":4,
+            "engines":{"vllm_ascend":{"indexer_layer_indices":[0,4]}}}})",
+        R"({"d":{"arch":"hybrid_kda_dsa","num_hidden_layers":4,
+            "full_attn_layer_ids":[1,2],"linear_layer_ids":[2,3],
+            "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
+    };
+    for (const char* json : badSpecs) {
+        const ScopedTempFile f("kv-model-spec-invalid-test.json", json);
+        EXPECT_EQ(LoadModelSpecsFromFile(f.path, registry).code, StatusCode::INVALID_ARGUMENT);
+    }
+}
+
+}  // namespace
+}  // namespace kv

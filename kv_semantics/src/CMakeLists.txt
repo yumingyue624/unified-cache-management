@@ -2,6 +2,24 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(common/runtime)
 
+set(KV_LAYOUT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/layout/namespace_utils.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/layout/model_spec_loader.cc
+)
+add_library(kv_layout SHARED ${KV_LAYOUT_SOURCES})
+target_include_directories(kv_layout
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/layout
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
+)
+target_compile_definitions(kv_layout PRIVATE
+    KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json"
+)
+target_link_libraries(kv_layout PRIVATE ${CMAKE_DL_LIBS})
+set_target_properties(kv_layout PROPERTIES INSTALL_RPATH "$ORIGIN")
+
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
 file(GLOB KV_TRANSPORT_SOURCES CONFIGURE_DEPENDS
     trans/*.cc
