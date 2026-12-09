@@ -3,6 +3,7 @@ find_package(Threads REQUIRED)
 add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/json_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/namespace_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
@@ -29,6 +30,10 @@ set_target_properties(kv_ns_size_tool PROPERTIES
 )
 
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
+list(REMOVE_ITEM KV_COMMON_SOURCES
+    ${KV_LAYOUT_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc
+)
 file(GLOB KV_TRANSPORT_SOURCES CONFIGURE_DEPENDS
     trans/*.cc
     trans/buffer/*.cc
