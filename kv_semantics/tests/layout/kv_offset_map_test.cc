@@ -1327,17 +1327,17 @@ TEST(KvOffsetMapTest, JsonUtilsParsesValuesExtractsFieldsAndRejectsMalformedJson
     std::uint32_t u32 = 0;
     std::uint64_t u64 = 0;
     std::vector<std::uint32_t> arr;
-    ASSERT_TRUE(ExtractRequiredString(root.objectVal, "name", name).ok());
-    ASSERT_TRUE(ExtractOptionalBool(root.objectVal, "flag", flag).ok());
-    ASSERT_TRUE(ExtractOptionalUint32(root.objectVal, "u32", u32).ok());
-    ASSERT_TRUE(ExtractOptionalUint64(root.objectVal, "u64", u64).ok());
-    ASSERT_TRUE(ExtractOptionalUint32Array(root.objectVal, "arr", arr).ok());
+    ASSERT_TRUE(GetField(root.objectValue, "name", name).ok());
+    ASSERT_TRUE(TryGetField(root.objectValue, "flag", flag).ok());
+    ASSERT_TRUE(TryGetField(root.objectValue, "u32", u32).ok());
+    ASSERT_TRUE(TryGetField(root.objectValue, "u64", u64).ok());
+    ASSERT_TRUE(TryGetField(root.objectValue, "arr", arr).ok());
     EXPECT_EQ(name, "glm\t5");
     EXPECT_TRUE(flag);
     EXPECT_EQ(u32, 42U);
     EXPECT_EQ(u64, 5000000000ULL);
     EXPECT_EQ(arr, (std::vector<std::uint32_t>{1U, 2U}));
-    EXPECT_EQ(ExtractOptionalUint32(root.objectVal, "u64", u32).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(TryGetField(root.objectValue, "u64", u32).code, StatusCode::INVALID_ARGUMENT);
 
     const char* badJson[] = {R"({"a":01})", R"({"a":1.5})", R"({"a":1,"a":2})",
                              "{\"a\":\"bad\x01ctrl\"}", R"({"a":1} trailing)"};
