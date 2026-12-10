@@ -37,7 +37,7 @@
 namespace kv {
 namespace {
 
-std::string AsciiToLower(std::string value)
+std::string ToLower(std::string value)
 {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
         return static_cast<char>(std::tolower(ch));
@@ -55,14 +55,11 @@ Status ParseEngineCapability(const std::string& modelName, const std::string& en
                                  "' must be an object");
     }
     outSpec = EngineCapabilitySpec{};
-    auto status =
-        ExtractOptionalBool(node.objectVal, "supports_layerwise", outSpec.supportsLayerwise);
+    auto status = TryGetField(node.objectValue, "supports_layerwise", outSpec.supportsLayerwise);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalBool(node.objectVal, "supports_direct_linker",
-                                 outSpec.supportsDirectLinker);
+    status = TryGetField(node.objectValue, "supports_direct_linker", outSpec.supportsDirectLinker);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32Array(node.objectVal, "indexer_layer_indices",
-                                         outSpec.indexerLayerIndices);
+    status = TryGetField(node.objectValue, "indexer_layer_indices", outSpec.indexerLayerIndices);
     if (!status.ok()) { return status; }
     std::unordered_set<std::uint32_t> seen;
     seen.reserve(outSpec.indexerLayerIndices.size());
@@ -89,51 +86,48 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
                              "model entry '" + rawName + "' must be a JSON object");
     }
     outSpec = ModelGeometrySpec{};
-    outSpec.name = AsciiToLower(rawName);
+    outSpec.name = ToLower(rawName);
 
     std::string rawArch;
-    auto status = ExtractRequiredString(node.objectVal, "arch", rawArch);
+    auto status = GetField(node.objectValue, "arch", rawArch);
     if (!status.ok()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model '" + rawName + "' requires a non-empty string 'arch'");
     }
-    outSpec.arch = AsciiToLower(std::move(rawArch));
+    outSpec.arch = ToLower(std::move(rawArch));
 
-    status = ExtractOptionalUint32(node.objectVal, "num_hidden_layers", outSpec.numHiddenLayers);
+    status = TryGetField(node.objectValue, "num_hidden_layers", outSpec.numHiddenLayers);
     if (!status.ok()) { return status; }
     if (outSpec.numHiddenLayers == 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model '" + rawName + "' requires num_hidden_layers > 0");
     }
-    status = ExtractOptionalUint32(node.objectVal, "num_nextn_predict_layers",
-                                   outSpec.numNextnPredictLayers);
+    status = TryGetField(node.objectValue, "num_nextn_predict_layers",
+                         outSpec.numNextnPredictLayers);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "kv_lora_rank", outSpec.kvLoraRank);
+    status = TryGetField(node.objectValue, "kv_lora_rank", outSpec.kvLoraRank);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "qk_rope_head_dim", outSpec.qkRopeHeadDim);
+    status = TryGetField(node.objectValue, "qk_rope_head_dim", outSpec.qkRopeHeadDim);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "index_head_dim", outSpec.indexHeadDim);
+    status = TryGetField(node.objectValue, "index_head_dim", outSpec.indexHeadDim);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "index_kpool", outSpec.indexKpool);
+    status = TryGetField(node.objectValue, "index_kpool", outSpec.indexKpool);
     if (!status.ok()) { return status; }
-    status =
-        ExtractOptionalUint32(node.objectVal, "num_key_value_heads", outSpec.numKeyValueHeads);
+    status = TryGetField(node.objectValue, "num_key_value_heads", outSpec.numKeyValueHeads);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "head_dim", outSpec.headDim);
+    status = TryGetField(node.objectValue, "head_dim", outSpec.headDim);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "sliding_window", outSpec.slidingWindow);
+    status = TryGetField(node.objectValue, "sliding_window", outSpec.slidingWindow);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "linear_num_heads", outSpec.linearNumHeads);
+    status = TryGetField(node.objectValue, "linear_num_heads", outSpec.linearNumHeads);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32(node.objectVal, "linear_head_dim", outSpec.linearHeadDim);
+    status = TryGetField(node.objectValue, "linear_head_dim", outSpec.linearHeadDim);
     if (!status.ok()) { return status; }
-    status =
-        ExtractOptionalUint32(node.objectVal, "linear_conv_kernel_dim", outSpec.linearConvKernelDim);
+    status = TryGetField(node.objectValue, "linear_conv_kernel_dim", outSpec.linearConvKernelDim);
     if (!status.ok()) { return status; }
-    status =
-        ExtractOptionalUint32Array(node.objectVal, "full_attn_layer_ids", outSpec.fullAttnLayerIds);
+    status = TryGetField(node.objectValue, "full_attn_layer_ids", outSpec.fullAttnLayerIds);
     if (!status.ok()) { return status; }
-    status = ExtractOptionalUint32Array(node.objectVal, "linear_layer_ids", outSpec.linearLayerIds);
+    status = TryGetField(node.objectValue, "linear_layer_ids", outSpec.linearLayerIds);
     if (!status.ok()) { return status; }
     if (!outSpec.fullAttnLayerIds.empty() || !outSpec.linearLayerIds.empty()) {
         std::unordered_set<std::uint32_t> seenLayers;
@@ -169,10 +163,9 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
                     rawName + "'");
         }
     }
-    status = ExtractOptionalUint32Array(node.objectVal, "compress_ratios", outSpec.compressRatios);
+    status = TryGetField(node.objectValue, "compress_ratios", outSpec.compressRatios);
     if (!status.ok()) { return status; }
-    status =
-        ExtractOptionalUint32Array(node.objectVal, "kv_source_layer_ids", outSpec.kvSourceLayerIds);
+    status = TryGetField(node.objectValue, "kv_source_layer_ids", outSpec.kvSourceLayerIds);
     if (!status.ok()) { return status; }
     if (outSpec.arch == "dsv4" &&
         (outSpec.compressRatios.size() != outSpec.numHiddenLayers || outSpec.kvSourceLayerIds.empty())) {
@@ -200,10 +193,9 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
                                      " must have compress_ratio > 0 for model '" + rawName + "'");
         }
     }
-    if (node.objectVal.find("candidate_source_layer_id") != node.objectVal.end()) {
+    if (node.objectValue.find("candidate_source_layer_id") != node.objectValue.end()) {
         std::uint32_t candidateLayer = 0;
-        status =
-            ExtractOptionalUint32(node.objectVal, "candidate_source_layer_id", candidateLayer);
+        status = TryGetField(node.objectValue, "candidate_source_layer_id", candidateLayer);
         if (!status.ok()) { return status; }
         if (candidateLayer >= outSpec.numHiddenLayers) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -219,18 +211,18 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
         outSpec.candidateSourceLayerId = candidateLayer;
     }
 
-    const auto enginesIt = node.objectVal.find("engines");
-    if (enginesIt == node.objectVal.end() || enginesIt->second.type != JsonValue::Type::OBJECT ||
-        enginesIt->second.objectVal.empty()) {
+    const auto enginesIt = node.objectValue.find("engines");
+    if (enginesIt == node.objectValue.end() || enginesIt->second.type != JsonValue::Type::OBJECT ||
+        enginesIt->second.objectValue.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model '" + rawName + "' must declare a non-empty 'engines' object");
     }
-    for (const auto& [engineKey, engineNode] : enginesIt->second.objectVal) {
+    for (const auto& [engineKey, engineNode] : enginesIt->second.objectValue) {
         EngineCapabilitySpec engineSpec;
         status = ParseEngineCapability(rawName, engineKey, outSpec.numHiddenLayers, engineNode,
                                        engineSpec);
         if (!status.ok()) { return status; }
-        const std::string normalizedKey = AsciiToLower(engineKey);
+        const std::string normalizedKey = ToLower(engineKey);
         if (!outSpec.engines.emplace(normalizedKey, std::move(engineSpec)).second) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "duplicate engine key '" + engineKey + "' for model '" + rawName +
@@ -328,7 +320,7 @@ Status LoadModelSpecsFromFile(const std::string& filePath, ModelSpecRegistry& re
     }
 
     ModelSpecRegistry parsed;
-    for (const auto& [modelName, modelNode] : root.objectVal) {
+    for (const auto& [modelName, modelNode] : root.objectValue) {
         ModelGeometrySpec spec;
         status = ParseModelEntry(modelName, modelNode, spec);
         if (!status.ok()) { return status; }
@@ -363,7 +355,7 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
     status = LoadModelSpecsFromFile(specsPath, registry);
     if (!status.ok()) { return status; }
 
-    const std::string normalizedName = AsciiToLower(modelConfig.name);
+    const std::string normalizedName = ToLower(modelConfig.name);
     const auto specIt = registry.find(normalizedName);
     if (specIt == registry.end()) {
         return Status::Error(StatusCode::UNSUPPORTED,

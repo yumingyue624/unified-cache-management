@@ -49,7 +49,7 @@ constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>:
 // Batch LOAD/STORE wire entry packs length in 24 bits (kv_protocol.cc: 0xFFFFFF).
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 
-std::string TrimView(std::string_view text)
+std::string Trim(std::string_view text)
 {
     std::size_t begin = 0;
     while (begin < text.size() &&
@@ -63,7 +63,7 @@ std::string TrimView(std::string_view text)
     return std::string(text.substr(begin, end - begin));
 }
 
-std::string ToLowerAscii(std::string_view text)
+std::string ToLower(std::string_view text)
 {
     std::string out(text);
     std::transform(out.begin(), out.end(), out.begin(), [](unsigned char ch) {
@@ -72,28 +72,28 @@ std::string ToLowerAscii(std::string_view text)
     return out;
 }
 
-bool ParseStrictUint64(std::string_view text, std::uint64_t& value)
+bool ParseUint64(std::string_view text, std::uint64_t& value)
 {
-    const std::string trimmed = TrimView(text);
+    const std::string trimmed = Trim(text);
     if (trimmed.empty()) { return false; }
     const auto* end = trimmed.data() + trimmed.size();
     const auto [rest, err] = std::from_chars(trimmed.data(), end, value);
     return err == std::errc{} && rest == end;
 }
 
-bool ParseStrictUint32(std::string_view text, std::uint32_t& value)
+bool ParseUint32(std::string_view text, std::uint32_t& value)
 {
     std::uint64_t parsed = 0;
-    if (!ParseStrictUint64(text, parsed) || parsed > std::numeric_limits<std::uint32_t>::max()) {
+    if (!ParseUint64(text, parsed) || parsed > std::numeric_limits<std::uint32_t>::max()) {
         return false;
     }
     value = static_cast<std::uint32_t>(parsed);
     return true;
 }
 
-bool ParseStrictBool(std::string_view text, bool& value)
+bool ParseBool(std::string_view text, bool& value)
 {
-    const std::string lower = ToLowerAscii(TrimView(text));
+    const std::string lower = ToLower(Trim(text));
     if (lower == "1" || lower == "true") {
         value = true;
         return true;
@@ -138,7 +138,7 @@ struct LayerRange {
     std::uint32_t end{0};  // exclusive
 };
 
-Status SplitLayersByPP(std::uint32_t totalLayers, std::uint32_t ppSize,
+Status SplitLayersByPp(std::uint32_t totalLayers, std::uint32_t ppSize,
                        const std::vector<std::uint32_t>& ppLayerCounts, InferenceEngine engine,
                        std::vector<LayerRange>& outRanges)
 {
@@ -234,7 +234,7 @@ Status ComputeVllmDsaMainKvLayout(const ModelGeometrySpec& spec, const std::stri
                              "DSA model spec requires kv_lora_rank and qk_rope_head_dim");
     }
     outLayout.bytesPerTokenSlices.clear();
-    const std::string dtype = ToLowerAscii(kvDtype);
+    const std::string dtype = ToLower(kvDtype);
     if (dtype == "c8" || dtype == "int8" || dtype == "fp8_e4m3" || dtype == "fp8") {
         if (spec.kvLoraRank % 128 != 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -283,12 +283,12 @@ Status ComputeVllmDsaIndexerBytesPerToken(const ModelGeometrySpec& spec, const s
     // When model.indexer_dtype is omitted, follow unquantized BF16/FP16 main KV (matching
     // vllm-ascend v0.30.0 default BF16 indexer on unquantized GLM-5.2/5.3) and default to int8
     // for quantized main KV (c8/int8/fp8/turboquant_4bit_nc).
-    const std::string normalizedKv = ToLowerAscii(kvDtype);
+    const std::string normalizedKv = ToLower(kvDtype);
     const bool unquantizedMain = (normalizedKv == "bf16" || normalizedKv == "bfloat16" ||
                                   normalizedKv == "fp16" || normalizedKv == "float16");
     const std::string dtype =
         indexerDtype.empty() ? (unquantizedMain ? normalizedKv : "int8")
-                             : ToLowerAscii(indexerDtype);
+                             : ToLower(indexerDtype);
     if (dtype == "int8") {
         outKBytes = static_cast<std::uint64_t>(spec.indexHeadDim);  // INT8 (1 B)
         outScaleBytes = 2ULL;                                       // FP16 scale (2 B)
@@ -328,8 +328,8 @@ Status ComputeSglangDsaMainKvBytesPerToken(const ModelGeometrySpec& spec,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "DSA model spec requires kv_lora_rank and qk_rope_head_dim");
     }
-    const std::string dtype = ToLowerAscii(kvDtype);
-    const std::string backend = ToLowerAscii(attnBackend);
+    const std::string dtype = ToLower(kvDtype);
+    const std::string backend = ToLower(attnBackend);
     // The tag's calculate_mla_kv_cache_dim uses raw FP8 for TRTLLM and when
     // both CUDA consumers use TileLang. The other supported CUDA paths use
     // the scaled cache. "flashmla" is the existing KVClient layout alias.
@@ -371,7 +371,7 @@ Status ComputeSglangDsaIndexerBytesPerToken(const ModelGeometrySpec& spec,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "DSA model spec requires index_head_dim as positive multiple of 128");
     }
-    const std::string dtype = indexerDtype.empty() ? "fp8_e4m3" : ToLowerAscii(indexerDtype);
+    const std::string dtype = indexerDtype.empty() ? "fp8_e4m3" : ToLower(indexerDtype);
     if (dtype == "fp8_e4m3" || dtype == "fp8") {
         // sglang v0.5.23 index_key_cache.py::IndexKeyCache._buffer_shape:
         // FP8 E4M3 K (1 B) + FP32 scale per 128 dims (4 B) -> 132 B/token for dim=128.
@@ -440,7 +440,7 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;
-    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
+    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
                              InferenceEngine::VLLM_ASCEND, ranges);
     if (!status.ok()) { return status; }
 
@@ -545,7 +545,7 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_dtype is required");
     }
 
-    const std::string draftMode = ToLowerAscii(cfg.sglang.draftMode);
+    const std::string draftMode = ToLower(cfg.sglang.draftMode);
     if (draftMode == "none") {
         if (cfg.sglang.draftLayers != 0) {
             return Status::Error(
@@ -581,7 +581,7 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;
-    status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
+    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
                              InferenceEngine::SGLANG, ranges);
     if (!status.ok()) { return status; }
 
@@ -649,7 +649,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     }
 
     const std::string hw =
-        cfg.vllm.hardwareProfile.empty() ? "a2_a3" : ToLowerAscii(cfg.vllm.hardwareProfile);
+        cfg.vllm.hardwareProfile.empty() ? "a2_a3" : ToLower(cfg.vllm.hardwareProfile);
     if (hw != "a2_a3" && hw != "a5") {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "unsupported model.vllm.hardware_profile: " +
@@ -672,7 +672,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 
     // Validate pp_layer_counts if explicitly provided even at PP=1.
     std::vector<LayerRange> ranges;
-    auto status = SplitLayersByPP(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
+    auto status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
                                   InferenceEngine::VLLM_ASCEND, ranges);
     if (!status.ok()) { return status; }
 
@@ -762,8 +762,8 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
 Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string& attnBackend,
                                   std::uint64_t slots, bool isCompressed, std::uint64_t& outBytes)
 {
-    const std::string dtype = ToLowerAscii(kvDtype);
-    const std::string backend = attnBackend.empty() ? "flashmla" : ToLowerAscii(attnBackend);
+    const std::string dtype = ToLower(kvDtype);
+    const std::string backend = attnBackend.empty() ? "flashmla" : ToLower(attnBackend);
 
     // Matches sglang@v0.5.23 kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes
     // and deepseek_v4_memory_pool.py (L174-235, L993-998, L1030-1037, L1229-1232, L2030):
@@ -849,7 +849,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
             StatusCode::INVALID_ARGUMENT,
             "sglang CUDA deepseek-v4.1-flash paged SWA requires model.block_size=256");
     }
-    if (!cfg.indexerDtype.empty() && ToLowerAscii(cfg.indexerDtype) != "fp4") {
+    if (!cfg.indexerDtype.empty() && ToLower(cfg.indexerDtype) != "fp4") {
         return Status::Error(
             StatusCode::UNSUPPORTED,
             "sglang v0.5.23 deepseek-v4.1-flash low-ratio indexers only support fp4 "
@@ -861,7 +861,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
             StatusCode::UNSUPPORTED,
             "sglang deepseek-v4.1-flash does not support pp_size > 1");
     }
-    const std::string draftMode = ToLowerAscii(cfg.sglang.draftMode);
+    const std::string draftMode = ToLower(cfg.sglang.draftMode);
     if (draftMode == "none") {
         if (cfg.sglang.draftLayers != 0) {
             return Status::Error(
@@ -1019,7 +1019,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig
     // Glm5NextIndexerCache always stores BF16 compressed K vectors without quantization scales
     // (vllm_ascend/models/glm5next/attention.py:101-108).
     if (!cfg.indexerDtype.empty()) {
-        const std::string idxDtype = ToLowerAscii(cfg.indexerDtype);
+        const std::string idxDtype = ToLower(cfg.indexerDtype);
         if (idxDtype != "bf16" && idxDtype != "bfloat16") {
             return Status::Error(
                 StatusCode::UNSUPPORTED,
@@ -1035,9 +1035,9 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig
     // - ONLY "int8"/"c8" (A2/A3/A5) and "fp8" (requires FP8_ATTENTION, i.e. hardware_profile=a5)
     //   use C8-packed 528 B/tok. "fp8_e4m3" is NOT a C8 alias in vllm-ascend v0.30.0, and
     //   turboquant_4bit_nc is rejected for glm5_next by turboquant/config.py::validate_turboquant.
-    const std::string dtype = ToLowerAscii(cfg.kvDtype);
+    const std::string dtype = ToLower(cfg.kvDtype);
     const std::string hw =
-        cfg.vllm.hardwareProfile.empty() ? "a2_a3" : ToLowerAscii(cfg.vllm.hardwareProfile);
+        cfg.vllm.hardwareProfile.empty() ? "a2_a3" : ToLower(cfg.vllm.hardwareProfile);
     if (hw != "a2_a3" && hw != "a5") {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "unsupported model.vllm.hardware_profile for hybrid_kda_dsa: " +
@@ -1103,7 +1103,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig
     // KDA Mamba conv_state dtype (kda.py:117,148 + model.py:879):
     //   auto/bf16/bfloat16 -> 2 B (BF16); float32/fp32 -> 4 B (FP32).
     const std::string mambaDtype =
-        cfg.vllm.mambaCacheDtype.empty() ? "auto" : ToLowerAscii(cfg.vllm.mambaCacheDtype);
+        cfg.vllm.mambaCacheDtype.empty() ? "auto" : ToLower(cfg.vllm.mambaCacheDtype);
     std::uint64_t convElemBytes = 0;
     if (mambaDtype == "auto" || mambaDtype == "bf16" || mambaDtype == "bfloat16") {
         convElemBytes = 2ULL;
@@ -1267,7 +1267,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         tracker.anySglangKey = true;
     }
 
-    const std::string val = TrimView(value);
+    const std::string val = Trim(value);
 
     // Common model.* keys.
     if (key == "model.name") {
@@ -1279,7 +1279,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.block_size") {
-        if (!ParseStrictUint32(val, modelConfig.blockSize) || modelConfig.blockSize == 0) {
+        if (!ParseUint32(val, modelConfig.blockSize) || modelConfig.blockSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.block_size: " + val);
         }
         return Status::OK();
@@ -1293,7 +1293,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.pp_size") {
-        if (!ParseStrictUint32(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
+        if (!ParseUint32(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.pp_size: " + val);
         }
         return Status::OK();
@@ -1304,11 +1304,11 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         std::size_t start = 0;
         while (start <= val.size()) {
             const std::size_t comma = val.find(',', start);
-            const std::string token = TrimView(
+            const std::string token = Trim(
                 comma == std::string::npos ? std::string_view(val).substr(start)
                                            : std::string_view(val).substr(start, comma - start));
             std::uint32_t layers = 0;
-            if (!ParseStrictUint32(token, layers) || layers == 0) {
+            if (!ParseUint32(token, layers) || layers == 0) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid model.pp_layer_counts entry: " + token);
             }
@@ -1319,7 +1319,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.tp_size") {
-        if (!ParseStrictUint32(val, modelConfig.tpSize) || modelConfig.tpSize == 0) {
+        if (!ParseUint32(val, modelConfig.tpSize) || modelConfig.tpSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.tp_size: " + val);
         }
         return Status::OK();
@@ -1327,7 +1327,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
 
     // vLLM-Ascend exclusive model.vllm.* keys.
     if (key == "model.vllm.use_layerwise") {
-        if (!ParseStrictBool(val, modelConfig.vllm.useLayerwise)) {
+        if (!ParseBool(val, modelConfig.vllm.useLayerwise)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.use_layerwise: " + val);
         }
@@ -1338,14 +1338,14 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.vllm.mtp_layers") {
-        if (!ParseStrictUint32(val, modelConfig.vllm.mtpLayers)) {
+        if (!ParseUint32(val, modelConfig.vllm.mtpLayers)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.mtp_layers: " + val);
         }
         return Status::OK();
     }
     if (key == "model.vllm.num_speculative_tokens") {
-        if (!ParseStrictUint32(val, modelConfig.vllm.numSpeculativeTokens)) {
+        if (!ParseUint32(val, modelConfig.vllm.numSpeculativeTokens)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.num_speculative_tokens: " + val);
         }
@@ -1356,28 +1356,28 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.vllm.layerwise_max_transfer_bytes") {
-        if (!ParseStrictUint64(val, modelConfig.vllm.layerwiseMaxTransferBytes)) {
+        if (!ParseUint64(val, modelConfig.vllm.layerwiseMaxTransferBytes)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.layerwise_max_transfer_bytes: " + val);
         }
         return Status::OK();
     }
     if (key == "model.vllm.main_kv_stride_split") {
-        if (!ParseStrictBool(val, modelConfig.vllm.mainKvStrideSplit)) {
+        if (!ParseBool(val, modelConfig.vllm.mainKvStrideSplit)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.main_kv_stride_split: " + val);
         }
         return Status::OK();
     }
     if (key == "model.vllm.indexer_stride_split") {
-        if (!ParseStrictBool(val, modelConfig.vllm.indexerStrideSplit)) {
+        if (!ParseBool(val, modelConfig.vllm.indexerStrideSplit)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.indexer_stride_split: " + val);
         }
         return Status::OK();
     }
     if (key == "model.vllm.bulk_coalesced_main_kv") {
-        if (!ParseStrictBool(val, modelConfig.vllm.bulkCoalescedMainKv)) {
+        if (!ParseBool(val, modelConfig.vllm.bulkCoalescedMainKv)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.bulk_coalesced_main_kv: " + val);
         }
@@ -1386,7 +1386,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
 
     // SGLang exclusive model.sglang.* keys.
     if (key == "model.sglang.use_direct_linker") {
-        if (!ParseStrictBool(val, modelConfig.sglang.useDirectLinker)) {
+        if (!ParseBool(val, modelConfig.sglang.useDirectLinker)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.sglang.use_direct_linker: " + val);
         }
@@ -1401,7 +1401,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.sglang.draft_layers") {
-        if (!ParseStrictUint32(val, modelConfig.sglang.draftLayers)) {
+        if (!ParseUint32(val, modelConfig.sglang.draftLayers)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.sglang.draft_layers: " + val);
         }
@@ -1412,7 +1412,7 @@ Status TryParseModelConfigKey(std::string_view key, std::string_view value,
         return Status::OK();
     }
     if (key == "model.sglang.swa_bounded_replay") {
-        if (!ParseStrictBool(val, modelConfig.sglang.swaBoundedReplay)) {
+        if (!ParseBool(val, modelConfig.sglang.swaBoundedReplay)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.sglang.swa_bounded_replay: " + val);
         }
@@ -1454,18 +1454,18 @@ Status ParseNamespaceValueSizes(std::string_view value,
     std::size_t start = 0;
     while (start <= value.size()) {
         const std::size_t comma = value.find(',', start);
-        const std::string entry = TrimView(
+        const std::string entry = Trim(
             comma == std::string::npos ? value.substr(start) : value.substr(start, comma - start));
         if (!entry.empty()) {
             const std::size_t colon = entry.rfind(':');
             const std::string namespaceName =
                 colon == std::string::npos
                     ? std::string{}
-                    : TrimView(std::string_view(entry).substr(0, colon));
+                    : Trim(std::string_view(entry).substr(0, colon));
             const std::string sizeStr =
                 colon == std::string::npos
                     ? std::string{}
-                    : TrimView(std::string_view(entry).substr(colon + 1));
+                    : Trim(std::string_view(entry).substr(colon + 1));
             std::size_t bytes = 0;
             const auto* end = sizeStr.data() + sizeStr.size();
             const auto [rest, err] = std::from_chars(sizeStr.data(), end, bytes);
@@ -1501,12 +1501,12 @@ Status LoadModelLayoutInputFromFile(const std::string& configPath, KvClientConfi
 
     std::string line;
     while (std::getline(file, line)) {
-        const std::string trimmed = TrimView(line);
+        const std::string trimmed = Trim(line);
         if (trimmed.empty() || trimmed[0] == '#') { continue; }
         const std::size_t eq = trimmed.find('=');
         if (eq == std::string::npos) { continue; }
-        const std::string key = TrimView(std::string_view(trimmed).substr(0, eq));
-        const std::string val = TrimView(std::string_view(trimmed).substr(eq + 1));
+        const std::string key = Trim(std::string_view(trimmed).substr(0, eq));
+        const std::string val = Trim(std::string_view(trimmed).substr(eq + 1));
 
         if (key == "inference.engine") {
             if (val == "vllm_ascend") {

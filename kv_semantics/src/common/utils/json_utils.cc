@@ -88,20 +88,20 @@ private:
         if (ch == '"') {
             out = JsonValue{};
             out.type = JsonValue::Type::STRING;
-            return ParseString(out.strVal);
+            return ParseString(out.stringValue);
         }
         if (ch == 't' && input_.substr(pos_, 4) == "true") {
             pos_ += 4;
             out = JsonValue{};
             out.type = JsonValue::Type::BOOL;
-            out.boolVal = true;
+            out.boolValue = true;
             return Status::OK();
         }
         if (ch == 'f' && input_.substr(pos_, 5) == "false") {
             pos_ += 5;
             out = JsonValue{};
             out.type = JsonValue::Type::BOOL;
-            out.boolVal = false;
+            out.boolValue = false;
             return Status::OK();
         }
         if (ch == 'n' && input_.substr(pos_, 4) == "null") {
@@ -171,7 +171,7 @@ private:
         }
         out = JsonValue{};
         out.type = JsonValue::Type::UINT;
-        out.uintVal = parsed;
+        out.uintValue = parsed;
         return Status::OK();
     }
 
@@ -186,7 +186,7 @@ private:
             JsonValue elem;
             auto status = ParseValue(elem, depth);
             if (!status.ok()) { return status; }
-            out.arrayVal.emplace_back(std::move(elem));
+            out.arrayValue.emplace_back(std::move(elem));
             SkipWhitespace();
             if (Consume(']')) { return Status::OK(); }
             if (!Consume(',')) { return Error("expected ',' or ']' in array"); }
@@ -210,7 +210,7 @@ private:
             JsonValue val;
             status = ParseValue(val, depth);
             if (!status.ok()) { return status; }
-            if (!out.objectVal.emplace(std::move(key), std::move(val)).second) {
+            if (!out.objectValue.emplace(std::move(key), std::move(val)).second) {
                 return Error("duplicate object key");
             }
             SkipWhitespace();
@@ -242,30 +242,30 @@ Status ParseJsonFile(const std::string& filePath, JsonValue& out)
     return ParseJson(buffer.str(), out);
 }
 
-Status ExtractRequiredString(const JsonObject& obj, const std::string& key, std::string& out)
+Status GetField(const JsonObject& obj, const std::string& key, std::string& out)
 {
     const auto it = obj.find(key);
     if (it == obj.end() || it->second.type != JsonValue::Type::STRING ||
-        it->second.strVal.empty()) {
+        it->second.stringValue.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "field '" + key + "' must be a non-empty string");
     }
-    out = it->second.strVal;
+    out = it->second.stringValue;
     return Status::OK();
 }
 
-Status ExtractOptionalString(const JsonObject& obj, const std::string& key, std::string& out)
+Status TryGetField(const JsonObject& obj, const std::string& key, std::string& out)
 {
     const auto it = obj.find(key);
     if (it == obj.end()) { return Status::OK(); }
     if (it->second.type != JsonValue::Type::STRING) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "field '" + key + "' must be a string");
     }
-    out = it->second.strVal;
+    out = it->second.stringValue;
     return Status::OK();
 }
 
-Status ExtractOptionalBool(const JsonObject& obj, const std::string& key, bool& out)
+Status TryGetField(const JsonObject& obj, const std::string& key, bool& out)
 {
     const auto it = obj.find(key);
     if (it == obj.end()) { return Status::OK(); }
@@ -273,24 +273,24 @@ Status ExtractOptionalBool(const JsonObject& obj, const std::string& key, bool& 
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "field '" + key + "' must be a boolean");
     }
-    out = it->second.boolVal;
+    out = it->second.boolValue;
     return Status::OK();
 }
 
-Status ExtractOptionalUint32(const JsonObject& obj, const std::string& key, std::uint32_t& out)
+Status TryGetField(const JsonObject& obj, const std::string& key, std::uint32_t& out)
 {
     const auto it = obj.find(key);
     if (it == obj.end()) { return Status::OK(); }
     if (it->second.type != JsonValue::Type::UINT ||
-        it->second.uintVal > std::numeric_limits<std::uint32_t>::max()) {
+        it->second.uintValue > std::numeric_limits<std::uint32_t>::max()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "field '" + key + "' must be a uint32");
     }
-    out = static_cast<std::uint32_t>(it->second.uintVal);
+    out = static_cast<std::uint32_t>(it->second.uintValue);
     return Status::OK();
 }
 
-Status ExtractOptionalUint64(const JsonObject& obj, const std::string& key, std::uint64_t& out)
+Status TryGetField(const JsonObject& obj, const std::string& key, std::uint64_t& out)
 {
     const auto it = obj.find(key);
     if (it == obj.end()) { return Status::OK(); }
@@ -298,12 +298,12 @@ Status ExtractOptionalUint64(const JsonObject& obj, const std::string& key, std:
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "field '" + key + "' must be a uint64");
     }
-    out = it->second.uintVal;
+    out = it->second.uintValue;
     return Status::OK();
 }
 
-Status ExtractOptionalUint32Array(const JsonObject& obj, const std::string& key,
-                                  std::vector<std::uint32_t>& out)
+Status TryGetField(const JsonObject& obj, const std::string& key,
+                   std::vector<std::uint32_t>& out)
 {
     const auto it = obj.find(key);
     if (it == obj.end()) { return Status::OK(); }
@@ -312,14 +312,14 @@ Status ExtractOptionalUint32Array(const JsonObject& obj, const std::string& key,
                              "field '" + key + "' must be a uint32 array");
     }
     out.clear();
-    out.reserve(it->second.arrayVal.size());
-    for (const auto& elem : it->second.arrayVal) {
+    out.reserve(it->second.arrayValue.size());
+    for (const auto& elem : it->second.arrayValue) {
         if (elem.type != JsonValue::Type::UINT ||
-            elem.uintVal > std::numeric_limits<std::uint32_t>::max()) {
+            elem.uintValue > std::numeric_limits<std::uint32_t>::max()) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "array '" + key + "' contains non-uint32 element");
         }
-        out.push_back(static_cast<std::uint32_t>(elem.uintVal));
+        out.push_back(static_cast<std::uint32_t>(elem.uintValue));
     }
     return Status::OK();
 }

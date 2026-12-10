@@ -42,11 +42,11 @@ struct JsonValue {
     enum class Type { NULL_VALUE, BOOL, UINT, STRING, ARRAY, OBJECT };
 
     Type type{Type::NULL_VALUE};
-    bool boolVal{false};
-    std::uint64_t uintVal{0};
-    std::string strVal;
-    JsonArray arrayVal;
-    JsonObject objectVal;
+    bool boolValue{false};
+    std::uint64_t uintValue{0};
+    std::string stringValue;
+    JsonArray arrayValue;
+    JsonObject objectValue;
 };
 
 // Parses a JSON string into a JsonValue AST.
@@ -55,13 +55,16 @@ Status ParseJson(std::string_view input, JsonValue& out);
 // Reads and parses a JSON file into a JsonValue AST.
 Status ParseJsonFile(const std::string& filePath, JsonValue& out);
 
-// Common typed field extraction helpers for JsonObject.
-Status ExtractRequiredString(const JsonObject& obj, const std::string& key, std::string& out);
-Status ExtractOptionalString(const JsonObject& obj, const std::string& key, std::string& out);
-Status ExtractOptionalBool(const JsonObject& obj, const std::string& key, bool& out);
-Status ExtractOptionalUint32(const JsonObject& obj, const std::string& key, std::uint32_t& out);
-Status ExtractOptionalUint64(const JsonObject& obj, const std::string& key, std::uint64_t& out);
-Status ExtractOptionalUint32Array(const JsonObject& obj, const std::string& key,
-                                  std::vector<std::uint32_t>& out);
+// Required field getter: fails when `key` is missing, empty, or has a mismatched type.
+Status GetField(const JsonObject& obj, const std::string& key, std::string& out);
+
+// Optional field getters: leave `out` untouched and return OK when `key` is absent;
+// fail when `key` is present with a mismatched type or out-of-range value.
+Status TryGetField(const JsonObject& obj, const std::string& key, bool& out);
+Status TryGetField(const JsonObject& obj, const std::string& key, std::uint32_t& out);
+Status TryGetField(const JsonObject& obj, const std::string& key, std::uint64_t& out);
+Status TryGetField(const JsonObject& obj, const std::string& key, std::string& out);
+Status TryGetField(const JsonObject& obj, const std::string& key,
+                   std::vector<std::uint32_t>& out);
 
 }  // namespace kv
