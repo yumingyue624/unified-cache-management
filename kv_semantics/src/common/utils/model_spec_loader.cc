@@ -276,15 +276,24 @@ Status ResolveDefaultModelConfigsPath(std::string& outPath)
 {
     namespace fs = std::filesystem;
     std::vector<fs::path> candidates;
+    auto appendBaseDir = [&candidates](const fs::path& baseDir) {
+        if (baseDir.empty()) { return; }
+        candidates.push_back(baseDir / "config" / "model-configs.json");
+        candidates.push_back(baseDir / ".." / "config" / "model-configs.json");
+        candidates.push_back(baseDir / ".." / ".." / "kv_semantics" / "config" /
+                             "model-configs.json");
+    };
 
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(&ResolveDefaultModelConfigsPath), &info) != 0 &&
         info.dli_fname != nullptr && info.dli_fname[0] != '\0') {
-        const fs::path libDir = fs::path(info.dli_fname).parent_path();
-        candidates.push_back(libDir / "config" / "model-configs.json");
-        candidates.push_back(libDir / ".." / "config" / "model-configs.json");
-        candidates.push_back(libDir / ".." / ".." / "kv_semantics" / "config" /
-                             "model-configs.json");
+        const fs::path modulePath(info.dli_fname);
+        appendBaseDir(modulePath.parent_path());
+        if (!modulePath.is_absolute()) {
+            std::error_code ec;
+            const fs::path exePath = fs::read_symlink("/proc/self/exe", ec);
+            if (!ec && !exePath.empty()) { appendBaseDir(exePath.parent_path()); }
+        }
     }
 
     for (const auto& candidate : candidates) {
@@ -297,7 +306,7 @@ Status ResolveDefaultModelConfigsPath(std::string& outPath)
     }
 
     return Status::Error(StatusCode::NOT_FOUND,
-                         "packaged config/model-configs.json not found relative to libkv_layout");
+                         "packaged config/model-configs.json not found relative to the hosting binary");
 }
 
 Status LoadModelSpecsFromFile(const std::string& filePath, ModelSpecRegistry& registry)
