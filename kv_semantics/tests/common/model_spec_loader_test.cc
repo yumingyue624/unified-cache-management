@@ -60,6 +60,8 @@ TEST(ModelSpecLoaderTest, ResolvesArchGeometryAndOrthogonalEngineCapabilities)
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, engineSpec, specFile.path).ok());
     EXPECT_EQ(spec.arch, "dsa");
     EXPECT_EQ(spec.numHiddenLayers, 6U);
+    ASSERT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec.geometry));
+    EXPECT_EQ(std::get<DsaGeometrySpec>(spec.geometry).kvLoraRank, 512U);
     EXPECT_TRUE(engineSpec.supportsLayerwise);
     EXPECT_EQ(engineSpec.indexerLayerIndices, (std::vector<std::uint32_t>{0U, 2U, 5U}));
 
@@ -78,8 +80,10 @@ TEST(ModelSpecLoaderTest, ResolvesArchGeometryAndOrthogonalEngineCapabilities)
               StatusCode::UNSUPPORTED);
     dsv4Cfg.vllm.useLayerwise = false;
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Cfg, spec, engineSpec, specFile.path).ok());
-    ASSERT_TRUE(spec.candidateSourceLayerId.has_value());
-    EXPECT_EQ(*spec.candidateSourceLayerId, 3U);
+    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec.geometry));
+    const auto& dsv4Geom = std::get<Dsv4GeometrySpec>(spec.geometry);
+    ASSERT_TRUE(dsv4Geom.candidateSourceLayerId.has_value());
+    EXPECT_EQ(*dsv4Geom.candidateSourceLayerId, 3U);
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, dsv4Cfg, spec, engineSpec, specFile.path).code,
               StatusCode::UNSUPPORTED);
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::GENERIC, dsv4Cfg, spec, engineSpec, specFile.path).code,
@@ -106,6 +110,13 @@ TEST(ModelSpecLoaderTest, RejectsInvalidSchemaAndLayerInvariants)
         R"({"d":{"arch":"hybrid_kda_dsa","num_hidden_layers":4,
             "full_attn_layer_ids":[1,2],"linear_layer_ids":[2,3],
             "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
+        R"({"e":{"arch":"dsa","num_hidden_layers":4,"compress_ratios":[0,1,1,1],
+            "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
+        R"({"f":{"arch":"dsv4","num_hidden_layers":4,"sliding_window":128,
+            "compress_ratios":[0,2,2,1],"kv_source_layer_ids":[1,3],
+            "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
+        R"({"g":{"arch":"unknown_arch","num_hidden_layers":4,
+            "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
     };
     for (const char* json : badSpecs) {
         const ScopedTempFile f("kv-model-spec-invalid-test.json", json);
@@ -127,6 +138,8 @@ TEST(ModelSpecLoaderTest, ResolvesPackagedDefaultModelConfigs)
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, engineSpec).ok());
     EXPECT_EQ(spec.arch, "dsa");
     EXPECT_EQ(spec.numHiddenLayers, 78U);
+    ASSERT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec.geometry));
+    EXPECT_EQ(std::get<DsaGeometrySpec>(spec.geometry).kvLoraRank, 512U);
     EXPECT_TRUE(engineSpec.supportsLayerwise);
 
     cfg.name = "glm-5.3-flash";
@@ -134,13 +147,18 @@ TEST(ModelSpecLoaderTest, ResolvesPackagedDefaultModelConfigs)
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, engineSpec).ok());
     EXPECT_EQ(spec.arch, "hybrid_kda_dsa");
     EXPECT_EQ(spec.numHiddenLayers, 45U);
-    EXPECT_EQ(spec.fullAttnLayerIds.size(), 11U);
-    EXPECT_EQ(spec.linearLayerIds.size(), 34U);
+    ASSERT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec.geometry));
+    const auto& hybridGeom = std::get<HybridKdaDsaGeometrySpec>(spec.geometry);
+    EXPECT_EQ(hybridGeom.fullAttnLayerIds.size(), 11U);
+    EXPECT_EQ(hybridGeom.linearLayerIds.size(), 34U);
+    EXPECT_EQ(hybridGeom.indexKpool, 4U);
 
     cfg.name = "deepseek-v4.1-flash";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, engineSpec).ok());
     EXPECT_EQ(spec.arch, "dsv4");
     EXPECT_EQ(spec.numHiddenLayers, 40U);
+    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec.geometry));
+    EXPECT_EQ(std::get<Dsv4GeometrySpec>(spec.geometry).headDim, 512U);
     EXPECT_TRUE(engineSpec.supportsDirectLinker);
 }
 
