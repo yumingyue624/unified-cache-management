@@ -138,7 +138,16 @@ target_link_libraries(kv_client PRIVATE kv_metrics)
 target_compile_definitions(kv_client PRIVATE SPDLOG_FMT_EXTERNAL)
 
 set(INSTALL_REL_PATH "kv_semantics/src")
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
+    ${CMAKE_CURRENT_BINARY_DIR}/../config/model-configs.json
+    COPYONLY
+)
 set_target_properties(kv_client PROPERTIES INSTALL_RPATH "$ORIGIN")
 set_target_properties(kv_transport PROPERTIES INSTALL_RPATH "$ORIGIN")
 install(TARGETS kv_client kv_transport LIBRARY DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
 install(TARGETS kv_client kv_transport LIBRARY DESTINATION ucm/store/asu COMPONENT ucm)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
+        DESTINATION kv_semantics/config COMPONENT ucm)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
+        DESTINATION ucm/store/asu/config COMPONENT ucm)

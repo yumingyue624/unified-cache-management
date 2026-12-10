@@ -113,6 +113,37 @@ TEST(ModelSpecLoaderTest, RejectsInvalidSchemaAndLayerInvariants)
     }
 }
 
+TEST(ModelSpecLoaderTest, ResolvesPackagedDefaultModelConfigs)
+{
+    std::string defaultPath;
+    ASSERT_TRUE(ResolveDefaultModelConfigsPath(defaultPath).ok());
+    EXPECT_FALSE(defaultPath.empty());
+
+    KvModelConfig cfg;
+    ModelGeometrySpec spec;
+    EngineCapabilitySpec engineSpec;
+
+    cfg.name = "glm-5.2";
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, engineSpec).ok());
+    EXPECT_EQ(spec.arch, "dsa");
+    EXPECT_EQ(spec.numHiddenLayers, 78U);
+    EXPECT_TRUE(engineSpec.supportsLayerwise);
+
+    cfg.name = "glm-5.3-flash";
+    cfg.vllm.useLayerwise = false;
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, engineSpec).ok());
+    EXPECT_EQ(spec.arch, "hybrid_kda_dsa");
+    EXPECT_EQ(spec.numHiddenLayers, 45U);
+    EXPECT_EQ(spec.fullAttnLayerIds.size(), 11U);
+    EXPECT_EQ(spec.linearLayerIds.size(), 34U);
+
+    cfg.name = "deepseek-v4.1-flash";
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, engineSpec).ok());
+    EXPECT_EQ(spec.arch, "dsv4");
+    EXPECT_EQ(spec.numHiddenLayers, 40U);
+    EXPECT_TRUE(engineSpec.supportsDirectLinker);
+}
+
 TEST(JsonUtilsTest, ParsesValuesExtractsFieldsAndRejectsMalformedJson)
 {
     JsonValue root;
