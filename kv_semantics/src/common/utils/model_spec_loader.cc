@@ -174,6 +174,12 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     status =
         ExtractOptionalUint32Array(node.objectVal, "kv_source_layer_ids", outSpec.kvSourceLayerIds);
     if (!status.ok()) { return status; }
+    if (outSpec.arch == "dsv4" &&
+        (outSpec.compressRatios.size() != outSpec.numHiddenLayers || outSpec.kvSourceLayerIds.empty())) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "dsv4 model '" + rawName +
+                                 "' requires one compress_ratio per hidden layer and kv_source_layer_ids");
+    }
     std::unordered_set<std::uint32_t> kvSourceSet;
     kvSourceSet.reserve(outSpec.kvSourceLayerIds.size());
     for (const std::uint32_t layer : outSpec.kvSourceLayerIds) {
@@ -204,7 +210,7 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
                                  "candidate_source_layer_id out of range for model '" + rawName +
                                      "'");
         }
-        if (!kvSourceSet.empty() && kvSourceSet.find(candidateLayer) == kvSourceSet.end()) {
+        if (kvSourceSet.find(candidateLayer) == kvSourceSet.end()) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "candidate_source_layer_id " + std::to_string(candidateLayer) +
                                      " must be listed in kv_source_layer_ids for model '" +

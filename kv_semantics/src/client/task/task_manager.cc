@@ -237,8 +237,8 @@ Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entr
 Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates,
                                        bool load)
 {
-    if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
     if (!offsetMaps_.empty()) { return AlignWithOffsetMap(task.entries); }
+    if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
     if (engine_ == InferenceEngine::SGLANG) { return AlignFixedOffsets(task.entries); }
     if (engine_ != InferenceEngine::VLLM_ASCEND) { return Status::OK(); }
     const auto& entries = task.entries;
