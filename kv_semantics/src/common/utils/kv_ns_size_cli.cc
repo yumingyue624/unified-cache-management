@@ -29,7 +29,6 @@
 #include <utility>
 #include <vector>
 #include "kv_offset_map.h"
-#include "namespace_utils.h"
 
 namespace {
 
@@ -87,7 +86,7 @@ int main(int argc, char** argv)
     std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid;
     for (const auto& namespaceName : manualOrder) {
         const std::size_t bytes = clientConfig.namespaceValueSizes.at(namespaceName);
-        auto [it, inserted] = valueSizesByGnsid.emplace(kv::HashNamespace(namespaceName), bytes);
+        auto [it, inserted] = valueSizesByGnsid.emplace(kv::ComputeNamespaceGnsid(namespaceName), bytes);
         if (!inserted && it->second != bytes) {
             std::cerr << "Error: namespace hash collision with conflicting sizes: "
                       << namespaceName << "\n";
@@ -108,12 +107,12 @@ int main(int argc, char** argv)
     std::unordered_set<std::uint32_t> emittedGnsids;
     emittedGnsids.reserve(orderedValueSizes.size() + manualOrder.size());
     for (const auto& [nsName, valueSize] : orderedValueSizes) {
-        if (emittedGnsids.insert(kv::HashNamespace(nsName)).second) {
+        if (emittedGnsids.insert(kv::ComputeNamespaceGnsid(nsName)).second) {
             std::cout << nsName << ":" << valueSize << "\n";
         }
     }
     for (const auto& nsName : manualOrder) {
-        if (emittedGnsids.insert(kv::HashNamespace(nsName)).second) {
+        if (emittedGnsids.insert(kv::ComputeNamespaceGnsid(nsName)).second) {
             std::cout << nsName << ":" << clientConfig.namespaceValueSizes.at(nsName) << "\n";
         }
     }

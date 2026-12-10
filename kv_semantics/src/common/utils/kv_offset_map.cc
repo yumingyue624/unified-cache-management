@@ -35,11 +35,13 @@
 #include <unordered_set>
 #include <utility>
 #include "model_spec_loader.h"
-#include "namespace_utils.h"
+#define XXH_INLINE_ALL
+#include "xxhash.h"
 
 namespace kv {
 namespace {
 
+constexpr std::uint32_t kNamespaceHashSeed = 5381U;
 constexpr std::uint32_t kVllmKernelBlockSize = 128;
 constexpr std::uint32_t kSglangCudaDsaPageSize = 64;
 constexpr std::uint32_t kSglangCudaDsv4PageSize = 256;
@@ -48,6 +50,22 @@ constexpr std::uint64_t kDsv4A5IndexFoldRowBytes = 544;  // 8 * (64 + 4) packed 
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
 // Batch LOAD/STORE wire entry packs length in 24 bits (kv_protocol.cc: 0xFFFFFF).
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
+
+std::string FormatNamespaceName(std::string_view baseKvns,
+                                std::optional<std::string_view> component = std::nullopt,
+                                std::optional<std::uint32_t> ppRank = std::nullopt)
+{
+    std::string kvns(baseKvns);
+    if (component.has_value() && !component->empty()) {
+        kvns.push_back('_');
+        kvns.append(*component);
+    }
+    if (ppRank.has_value()) {
+        kvns.append("_pp");
+        kvns.append(std::to_string(*ppRank));
+    }
+    return kvns;
+}
 
 std::string Trim(std::string_view text)
 {
@@ -1572,7 +1590,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 
         NamespaceOffsetMap entryMap;
         entryMap.namespaceName = plan.namespaceName;
-        entryMap.gnsid = HashNamespace(plan.namespaceName);
+        entryMap.gnsid = ComputeNamespaceGnsid(plan.namespaceName);
 
         if (const auto dup = built.find(entryMap.gnsid); dup != built.end()) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -1719,7 +1737,7 @@ Status InitModelOffsetMaps(
     // namespaces so CLI (kv_ns_size_tool) and runtime Init stay 100% consistent.
     if (config.keyResolution.engine == InferenceEngine::SGLANG &&
         !config.modelConfig.baseKvns.empty()) {
-        auto [it, inserted] = valueSizesByGnsid.emplace(HashNamespace(config.modelConfig.baseKvns),
+        auto [it, inserted] = valueSizesByGnsid.emplace(ComputeNamespaceGnsid(config.modelConfig.baseKvns),
                                                         kSglangWarmupObjectBytes);
         if (!inserted && it->second != kSglangWarmupObjectBytes) {
             return Status::Error(
@@ -1781,6 +1799,11 @@ Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
     }
     if (!activeMap->isIdentity) { offset = offIt->second.asuOffset; }
     return Status::OK();
+}
+
+std::uint32_t ComputeNamespaceGnsid(std::string_view kvns)
+{
+    return XXH32(kvns.data(), kvns.size(), kNamespaceHashSeed);
 }
 
 }  // namespace kv
