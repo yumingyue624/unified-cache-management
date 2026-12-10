@@ -16,8 +16,10 @@ target_include_directories(kv_layout
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
-target_compile_definitions(kv_layout PRIVATE
-    KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json"
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
+    ${CMAKE_CURRENT_BINARY_DIR}/../config/model-configs.json
+    COPYONLY
 )
 target_link_libraries(kv_layout PRIVATE ${CMAKE_DL_LIBS})
 set_target_properties(kv_layout PROPERTIES INSTALL_RPATH "$ORIGIN")

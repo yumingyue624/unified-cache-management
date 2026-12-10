@@ -25,14 +25,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <dlfcn.h>
 #include <filesystem>
 #include <unordered_set>
 #include <utility>
 #include "json_utils.h"
-
-#if defined(__linux__) || defined(__unix__)
-#include <dlfcn.h>
-#endif
 
 namespace kv {
 namespace {
@@ -280,7 +277,6 @@ Status ResolveDefaultModelConfigsPath(std::string& outPath)
     namespace fs = std::filesystem;
     std::vector<fs::path> candidates;
 
-#if defined(__linux__) || defined(__unix__)
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(&ResolveDefaultModelConfigsPath), &info) != 0 &&
         info.dli_fname != nullptr && info.dli_fname[0] != '\0') {
@@ -290,11 +286,6 @@ Status ResolveDefaultModelConfigsPath(std::string& outPath)
         candidates.push_back(libDir / ".." / ".." / "kv_semantics" / "config" /
                              "model-configs.json");
     }
-#endif
-
-#ifdef KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH
-    candidates.emplace_back(KV_LAYOUT_DEFAULT_MODEL_CONFIGS_PATH);
-#endif
 
     for (const auto& candidate : candidates) {
         std::error_code ec;
