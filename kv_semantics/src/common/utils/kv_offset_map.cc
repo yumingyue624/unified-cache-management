@@ -329,27 +329,31 @@ Status ComputeSglangDsaMainKvBytesPerToken(const ModelGeometrySpec& spec,
                              "DSA model spec requires kv_lora_rank and qk_rope_head_dim");
     }
     const std::string dtype = ToLowerAscii(kvDtype);
-    const std::string backend = attnBackend.empty() ? "flashmla" : ToLowerAscii(attnBackend);
-    if (dtype == "fp8_e4m3" || dtype == "fp8") {
-        if (backend == "flashmla") {
-            if (spec.kvLoraRank % 128 != 0) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "kv_lora_rank must be divisible by 128 for FlashMLA FP8");
-            }
-            const std::uint64_t scaleGroups = spec.kvLoraRank / 128;
-            outBytes = static_cast<std::uint64_t>(spec.kvLoraRank) +
-                       static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL;
-            return Status::OK();
-        }
-        if (backend == "trtllm" || backend == "prims_ts" || backend == "tilelang") {
-            // Raw FP8 MLA cache layout (dsa_backend.py / kv_cache_configurator.py):
-            // kv_lora_rank + qk_rope_head_dim = 576 B/token (1 B/elem, no fp8_ds_mla tile scales).
-            outBytes = static_cast<std::uint64_t>(spec.kvLoraRank) +
-                       static_cast<std::uint64_t>(spec.qkRopeHeadDim);
-            return Status::OK();
-        }
+    const std::string backend = ToLowerAscii(attnBackend);
+    // The tag's calculate_mla_kv_cache_dim uses raw FP8 for TRTLLM and when
+    // both CUDA consumers use TileLang. The other supported CUDA paths use
+    // the scaled cache. "flashmla" is the existing KVClient layout alias.
+    const bool rawFp8 = backend == "trtllm" || backend == "tilelang";
+    if (!rawFp8 && !backend.empty() && backend != "flashmla" && backend != "flashmla_kv" &&
+        backend != "flashmla_auto" && backend != "flashmla_sparse" &&
+        backend != "flashmla_sparse_q8" && backend != "flashinfer_sparse_mla" &&
+        backend != "triton_sparse_mla" && backend != "fa3") {
         return Status::Error(StatusCode::UNSUPPORTED,
-                             "unsupported model.sglang.attn_backend: " + attnBackend);
+                             "unsupported CUDA SGLang DSA model.sglang.attn_backend: " + attnBackend);
+    }
+    if (dtype == "fp8_e4m3" || dtype == "fp8") {
+        if (rawFp8) {
+            outBytes = static_cast<std::uint64_t>(spec.kvLoraRank) + spec.qkRopeHeadDim;
+            return Status::OK();
+        }
+        if (spec.kvLoraRank % 128 != 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_lora_rank must be divisible by 128 for scaled FP8 KV");
+        }
+        const std::uint64_t scaleGroups = spec.kvLoraRank / 128;
+        outBytes = static_cast<std::uint64_t>(spec.kvLoraRank) +
+                   static_cast<std::uint64_t>(spec.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL;
+        return Status::OK();
     }
     if (dtype == "bf16" || dtype == "fp16" || dtype == "bfloat16" || dtype == "float16") {
         outBytes = (static_cast<std::uint64_t>(spec.kvLoraRank) + spec.qkRopeHeadDim) * 2ULL;
@@ -549,10 +553,10 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                 "model.sglang.draft_layers must be 0 when model.sglang.draft_mode=none");
         }
     } else if (draftMode == "packed_mtp") {
-        if (cfg.sglang.draftLayers == 0) {
+        if (cfg.sglang.draftLayers == 0 || cfg.sglang.draftLayers > spec.numNextnPredictLayers) {
             return Status::Error(
                 StatusCode::INVALID_ARGUMENT,
-                "model.sglang.draft_layers must be > 0 when model.sglang.draft_mode=packed_mtp");
+                "model.sglang.draft_layers must be in [1, num_nextn_predict_layers]");
         }
     } else {
         return Status::Error(StatusCode::UNSUPPORTED,
@@ -765,7 +769,7 @@ Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string&
     // and deepseek_v4_memory_pool.py (L174-235, L993-998, L1030-1037, L1229-1232, L2030):
     // - trtllm backend uses DeepSeekV4UniformFP8KVPool (512 B/tok) exclusively and rejects all
     //   packed V4 / V4.1 layouts.
-    // - flashmla / flashmla_mega / aiter_sparse use packed V4 / V4.1 layouts and reject
+    // - flashmla / flashmla_mega use packed V4 / V4.1 layouts and reject
     //   uniform_fp8; main SWA cache (isCompressed=false) is NEVER FP4 (always 528 B/tok for V4.1).
     if (backend == "trtllm") {
         if (dtype == "uniform_fp8" || dtype == "fp8_e4m3" || dtype == "fp8") {
@@ -778,7 +782,7 @@ Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string&
                 kvDtype);
     }
 
-    if (backend != "flashmla" && backend != "flashmla_mega" && backend != "aiter_sparse") {
+    if (backend != "flashmla" && backend != "flashmla_mega") {
         return Status::Error(
             StatusCode::UNSUPPORTED,
             "unsupported model.sglang.attn_backend for deepseek-v4.1-flash: " + attnBackend);
@@ -795,12 +799,6 @@ Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string&
     }
     if (dtype == "v41" || dtype == "v41_new" || dtype == "v41_fp4" || dtype == "v41_fp4_new") {
         const bool interleaved = (dtype == "v41_new" || dtype == "v41_fp4_new");
-        if (interleaved && backend == "aiter_sparse") {
-            return Status::Error(
-                StatusCode::UNSUPPORTED,
-                "sglang deepseek-v4.1-flash with model.sglang.attn_backend=aiter_sparse "
-                "does not support interleaved *_new V4.1 layouts");
-        }
         if (isCompressed) {
             return SafeMulAlignUp64(slots, 288ULL, interleaved ? 288U : 256U, outBytes);
         }
@@ -808,12 +806,6 @@ Status ComputeSglangDsv4PageBytes(const std::string& kvDtype, const std::string&
     }
     if (dtype == "v41_fp8" || dtype == "v41_fp8_new") {
         const bool interleaved = (dtype == "v41_fp8_new");
-        if (interleaved && backend == "aiter_sparse") {
-            return Status::Error(
-                StatusCode::UNSUPPORTED,
-                "sglang deepseek-v4.1-flash with model.sglang.attn_backend=aiter_sparse "
-                "does not support interleaved *_new V4.1 layouts");
-        }
         return SafeMulAlignUp64(slots, 528ULL, interleaved ? 528U : 512U, outBytes);
     }
     if (dtype == "uniform_fp8") {
