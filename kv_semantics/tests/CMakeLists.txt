@@ -17,7 +17,6 @@ target_include_directories(kv.test PRIVATE
 )
 target_link_libraries(kv.test PRIVATE
     kv_client
-    kv_layout
     kv_buffer_runtime
     kv_metrics_standalone
     gtest

@@ -2,21 +2,7 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(common/runtime)
 
-set(KV_LAYOUT_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/json_utils.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
-)
-add_library(kv_layout SHARED ${KV_LAYOUT_SOURCES})
-target_include_directories(kv_layout
-    PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
-)
-target_link_libraries(kv_layout PRIVATE ${CMAKE_DL_LIBS})
-set_target_properties(kv_layout PROPERTIES INSTALL_RPATH "$ORIGIN")
-
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
-list(REMOVE_ITEM KV_COMMON_SOURCES ${KV_LAYOUT_SOURCES})
 file(GLOB KV_TRANSPORT_SOURCES CONFIGURE_DEPENDS
     trans/*.cc
     trans/buffer/*.cc
@@ -52,6 +38,7 @@ target_link_libraries(kv_transport
         pthread fmt spdlog zlibstatic kv_metrics
     PRIVATE
         kv_buffer_runtime
+        ${CMAKE_DL_LIBS}
 )
 
 if(BUILD_KV_CLIENT_PROVIDER_AICPU)
