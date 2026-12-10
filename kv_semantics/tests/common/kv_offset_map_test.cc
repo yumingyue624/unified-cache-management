@@ -960,9 +960,11 @@ TEST(KvOffsetMapTest, ModelSpecLoaderParsesExplicitArchAndOrthogonalEngineCapabi
     EXPECT_EQ(spec.arch, "dsv4");
     EXPECT_EQ(spec.numHiddenLayers, 40U);
     EXPECT_EQ(spec.numNextnPredictLayers, 3U);
-    EXPECT_EQ(spec.kvSourceLayerIds.size(), 4U);
-    ASSERT_TRUE(spec.candidateSourceLayerId.has_value());
-    EXPECT_EQ(*spec.candidateSourceLayerId, 20U);
+    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec.geometry));
+    const auto& dsv4Geom = std::get<Dsv4GeometrySpec>(spec.geometry);
+    EXPECT_EQ(dsv4Geom.kvSourceLayerIds.size(), 4U);
+    ASSERT_TRUE(dsv4Geom.candidateSourceLayerId.has_value());
+    EXPECT_EQ(*dsv4Geom.candidateSourceLayerId, 20U);
     EXPECT_FALSE(engineSpec.supportsLayerwise);
 }
 

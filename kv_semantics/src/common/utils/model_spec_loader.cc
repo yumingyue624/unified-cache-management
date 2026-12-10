@@ -42,6 +42,19 @@ std::string ToLower(std::string value)
     return value;
 }
 
+Status ValidateAllowedKeys(const JsonObject& obj, const std::string& context,
+                           const std::unordered_set<std::string>& allowedKeys)
+{
+    for (const auto& [key, value] : obj) {
+        (void)value;
+        if (allowedKeys.find(key) == allowedKeys.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "unsupported field '" + key + "' in " + context);
+        }
+    }
+    return Status::OK();
+}
+
 Status ParseEngineCapability(const std::string& modelName, const std::string& engineName,
                              std::uint32_t numHiddenLayers, const JsonValue& node,
                              EngineCapabilitySpec& outSpec)
@@ -51,8 +64,14 @@ Status ParseEngineCapability(const std::string& modelName, const std::string& en
                              "engine entry '" + engineName + "' for model '" + modelName +
                                  "' must be an object");
     }
+    static const std::unordered_set<std::string> kEngineKeys = {
+        "supports_layerwise", "supports_direct_linker", "indexer_layer_indices"};
+    auto status = ValidateAllowedKeys(
+        node.objectValue, "engine '" + engineName + "' of model '" + modelName + "'", kEngineKeys);
+    if (!status.ok()) { return status; }
+
     outSpec = EngineCapabilitySpec{};
-    auto status = TryGetField(node.objectValue, "supports_layerwise", outSpec.supportsLayerwise);
+    status = TryGetField(node.objectValue, "supports_layerwise", outSpec.supportsLayerwise);
     if (!status.ok()) { return status; }
     status = TryGetField(node.objectValue, "supports_direct_linker", outSpec.supportsDirectLinker);
     if (!status.ok()) { return status; }
@@ -72,6 +91,177 @@ Status ParseEngineCapability(const std::string& modelName, const std::string& en
                                      std::to_string(layer) + " for model '" + modelName + "'");
         }
     }
+    return Status::OK();
+}
+
+Status ParseDsaFields(const JsonObject& obj, DsaGeometrySpec& outGeom)
+{
+    outGeom = DsaGeometrySpec{};
+    auto status = TryGetField(obj, "kv_lora_rank", outGeom.kvLoraRank);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "qk_rope_head_dim", outGeom.qkRopeHeadDim);
+    if (!status.ok()) { return status; }
+    return TryGetField(obj, "index_head_dim", outGeom.indexHeadDim);
+}
+
+Status ParseDsaGeometry(const std::string& rawName, const JsonObject& obj,
+                        ArchGeometrySpec& outGeometry)
+{
+    static const std::unordered_set<std::string> kAllowedKeys = {
+        "arch",          "num_hidden_layers", "num_nextn_predict_layers", "engines",
+        "kv_lora_rank",  "qk_rope_head_dim",  "index_head_dim"};
+    auto status = ValidateAllowedKeys(obj, "dsa model '" + rawName + "'", kAllowedKeys);
+    if (!status.ok()) { return status; }
+
+    DsaGeometrySpec geom;
+    status = ParseDsaFields(obj, geom);
+    if (!status.ok()) { return status; }
+    outGeometry = std::move(geom);
+    return Status::OK();
+}
+
+Status ParseHybridKdaDsaGeometry(const std::string& rawName, std::uint32_t numHiddenLayers,
+                                 const JsonObject& obj, ArchGeometrySpec& outGeometry)
+{
+    static const std::unordered_set<std::string> kAllowedKeys = {
+        "arch",
+        "num_hidden_layers",
+        "num_nextn_predict_layers",
+        "engines",
+        "kv_lora_rank",
+        "qk_rope_head_dim",
+        "index_head_dim",
+        "index_kpool",
+        "linear_num_heads",
+        "linear_head_dim",
+        "linear_conv_kernel_dim",
+        "full_attn_layer_ids",
+        "linear_layer_ids"};
+    auto status = ValidateAllowedKeys(obj, "hybrid_kda_dsa model '" + rawName + "'", kAllowedKeys);
+    if (!status.ok()) { return status; }
+
+    HybridKdaDsaGeometrySpec geom;
+    status = ParseDsaFields(obj, geom.dsa);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "index_kpool", geom.indexKpool);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "linear_num_heads", geom.linearNumHeads);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "linear_head_dim", geom.linearHeadDim);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "linear_conv_kernel_dim", geom.linearConvKernelDim);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "full_attn_layer_ids", geom.fullAttnLayerIds);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "linear_layer_ids", geom.linearLayerIds);
+    if (!status.ok()) { return status; }
+
+    std::unordered_set<std::uint32_t> seenLayers;
+    seenLayers.reserve(geom.fullAttnLayerIds.size() + geom.linearLayerIds.size());
+    auto validateLayerList = [&](const std::vector<std::uint32_t>& layers,
+                                 const char* fieldName) -> Status {
+        for (const std::uint32_t layer : layers) {
+            if (layer >= numHiddenLayers) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     std::string(fieldName) + " contains out-of-range layer " +
+                                         std::to_string(layer) + " for model '" + rawName + "'");
+            }
+            if (!seenLayers.insert(layer).second) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     std::string(fieldName) +
+                                         " contains duplicate or overlapping layer " +
+                                         std::to_string(layer) + " for model '" + rawName + "'");
+            }
+        }
+        return Status::OK();
+    };
+    status = validateLayerList(geom.fullAttnLayerIds, "full_attn_layer_ids");
+    if (!status.ok()) { return status; }
+    status = validateLayerList(geom.linearLayerIds, "linear_layer_ids");
+    if (!status.ok()) { return status; }
+    if (seenLayers.size() != numHiddenLayers) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "full_attn_layer_ids and linear_layer_ids must partition all num_hidden_layers "
+            "for model '" +
+                rawName + "'");
+    }
+
+    outGeometry = std::move(geom);
+    return Status::OK();
+}
+
+Status ParseDsv4Geometry(const std::string& rawName, std::uint32_t numHiddenLayers,
+                         const JsonObject& obj, ArchGeometrySpec& outGeometry)
+{
+    static const std::unordered_set<std::string> kAllowedKeys = {
+        "arch",
+        "num_hidden_layers",
+        "num_nextn_predict_layers",
+        "engines",
+        "head_dim",
+        "index_head_dim",
+        "compress_ratios",
+        "kv_source_layer_ids",
+        "candidate_source_layer_id"};
+    auto status = ValidateAllowedKeys(obj, "dsv4 model '" + rawName + "'", kAllowedKeys);
+    if (!status.ok()) { return status; }
+
+    Dsv4GeometrySpec geom;
+    status = TryGetField(obj, "head_dim", geom.headDim);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "index_head_dim", geom.indexHeadDim);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "compress_ratios", geom.compressRatios);
+    if (!status.ok()) { return status; }
+    status = TryGetField(obj, "kv_source_layer_ids", geom.kvSourceLayerIds);
+    if (!status.ok()) { return status; }
+    if (geom.compressRatios.size() != numHiddenLayers || geom.kvSourceLayerIds.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "dsv4 model '" + rawName +
+                                 "' requires one compress_ratio per hidden layer and "
+                                 "kv_source_layer_ids");
+    }
+
+    std::unordered_set<std::uint32_t> kvSourceSet;
+    kvSourceSet.reserve(geom.kvSourceLayerIds.size());
+    for (const std::uint32_t layer : geom.kvSourceLayerIds) {
+        if (layer >= numHiddenLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_ids contains out-of-range layer " +
+                                     std::to_string(layer) + " for model '" + rawName + "'");
+        }
+        if (!kvSourceSet.insert(layer).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_ids contains duplicate layer " +
+                                     std::to_string(layer) + " for model '" + rawName + "'");
+        }
+        if (geom.compressRatios[layer] == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "kv_source_layer_id " + std::to_string(layer) +
+                                     " must have compress_ratio > 0 for model '" + rawName + "'");
+        }
+    }
+
+    if (obj.find("candidate_source_layer_id") != obj.end()) {
+        std::uint32_t candidateLayer = 0;
+        status = TryGetField(obj, "candidate_source_layer_id", candidateLayer);
+        if (!status.ok()) { return status; }
+        if (candidateLayer >= numHiddenLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "candidate_source_layer_id out of range for model '" + rawName +
+                                     "'");
+        }
+        if (kvSourceSet.find(candidateLayer) == kvSourceSet.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "candidate_source_layer_id " + std::to_string(candidateLayer) +
+                                     " must be listed in kv_source_layer_ids for model '" +
+                                     rawName + "'");
+        }
+        geom.candidateSourceLayerId = candidateLayer;
+    }
+
+    outGeometry = std::move(geom);
     return Status::OK();
 }
 
@@ -102,111 +292,21 @@ Status ParseModelEntry(const std::string& rawName, const JsonValue& node,
     status = TryGetField(node.objectValue, "num_nextn_predict_layers",
                          outSpec.numNextnPredictLayers);
     if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "kv_lora_rank", outSpec.kvLoraRank);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "qk_rope_head_dim", outSpec.qkRopeHeadDim);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "index_head_dim", outSpec.indexHeadDim);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "index_kpool", outSpec.indexKpool);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "num_key_value_heads", outSpec.numKeyValueHeads);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "head_dim", outSpec.headDim);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "sliding_window", outSpec.slidingWindow);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "linear_num_heads", outSpec.linearNumHeads);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "linear_head_dim", outSpec.linearHeadDim);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "linear_conv_kernel_dim", outSpec.linearConvKernelDim);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "full_attn_layer_ids", outSpec.fullAttnLayerIds);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "linear_layer_ids", outSpec.linearLayerIds);
-    if (!status.ok()) { return status; }
-    if (!outSpec.fullAttnLayerIds.empty() || !outSpec.linearLayerIds.empty()) {
-        std::unordered_set<std::uint32_t> seenLayers;
-        seenLayers.reserve(outSpec.fullAttnLayerIds.size() + outSpec.linearLayerIds.size());
-        auto validateLayerList = [&](const std::vector<std::uint32_t>& layers,
-                                     const char* fieldName) -> Status {
-            for (const std::uint32_t layer : layers) {
-                if (layer >= outSpec.numHiddenLayers) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         std::string(fieldName) + " contains out-of-range layer " +
-                                             std::to_string(layer) + " for model '" + rawName +
-                                             "'");
-                }
-                if (!seenLayers.insert(layer).second) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         std::string(fieldName) +
-                                             " contains duplicate or overlapping layer " +
-                                             std::to_string(layer) + " for model '" + rawName +
-                                             "'");
-                }
-            }
-            return Status::OK();
-        };
-        status = validateLayerList(outSpec.fullAttnLayerIds, "full_attn_layer_ids");
-        if (!status.ok()) { return status; }
-        status = validateLayerList(outSpec.linearLayerIds, "linear_layer_ids");
-        if (!status.ok()) { return status; }
-        if (seenLayers.size() != outSpec.numHiddenLayers) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "full_attn_layer_ids and linear_layer_ids must partition all num_hidden_layers "
-                "for model '" +
-                    rawName + "'");
-        }
-    }
-    status = TryGetField(node.objectValue, "compress_ratios", outSpec.compressRatios);
-    if (!status.ok()) { return status; }
-    status = TryGetField(node.objectValue, "kv_source_layer_ids", outSpec.kvSourceLayerIds);
-    if (!status.ok()) { return status; }
-    if (outSpec.arch == "dsv4" &&
-        (outSpec.compressRatios.size() != outSpec.numHiddenLayers || outSpec.kvSourceLayerIds.empty())) {
+
+    if (outSpec.arch == "dsa") {
+        status = ParseDsaGeometry(rawName, node.objectValue, outSpec.geometry);
+    } else if (outSpec.arch == "hybrid_kda_dsa") {
+        status = ParseHybridKdaDsaGeometry(rawName, outSpec.numHiddenLayers, node.objectValue,
+                                           outSpec.geometry);
+    } else if (outSpec.arch == "dsv4") {
+        status = ParseDsv4Geometry(rawName, outSpec.numHiddenLayers, node.objectValue,
+                                   outSpec.geometry);
+    } else {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "dsv4 model '" + rawName +
-                                 "' requires one compress_ratio per hidden layer and kv_source_layer_ids");
+                             "unsupported model arch '" + outSpec.arch + "' for model '" +
+                                 rawName + "'");
     }
-    std::unordered_set<std::uint32_t> kvSourceSet;
-    kvSourceSet.reserve(outSpec.kvSourceLayerIds.size());
-    for (const std::uint32_t layer : outSpec.kvSourceLayerIds) {
-        if (layer >= outSpec.numHiddenLayers) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "kv_source_layer_ids contains out-of-range layer " +
-                                     std::to_string(layer) + " for model '" + rawName + "'");
-        }
-        if (!kvSourceSet.insert(layer).second) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "kv_source_layer_ids contains duplicate layer " +
-                                     std::to_string(layer) + " for model '" + rawName + "'");
-        }
-        if (!outSpec.compressRatios.empty() &&
-            (layer >= outSpec.compressRatios.size() || outSpec.compressRatios[layer] == 0)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "kv_source_layer_id " + std::to_string(layer) +
-                                     " must have compress_ratio > 0 for model '" + rawName + "'");
-        }
-    }
-    if (node.objectValue.find("candidate_source_layer_id") != node.objectValue.end()) {
-        std::uint32_t candidateLayer = 0;
-        status = TryGetField(node.objectValue, "candidate_source_layer_id", candidateLayer);
-        if (!status.ok()) { return status; }
-        if (candidateLayer >= outSpec.numHiddenLayers) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "candidate_source_layer_id out of range for model '" + rawName +
-                                     "'");
-        }
-        if (kvSourceSet.find(candidateLayer) == kvSourceSet.end()) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "candidate_source_layer_id " + std::to_string(candidateLayer) +
-                                     " must be listed in kv_source_layer_ids for model '" +
-                                     rawName + "'");
-        }
-        outSpec.candidateSourceLayerId = candidateLayer;
-    }
+    if (!status.ok()) { return status; }
 
     const auto enginesIt = node.objectValue.find("engines");
     if (enginesIt == node.objectValue.end() || enginesIt->second.type != JsonValue::Type::OBJECT ||
