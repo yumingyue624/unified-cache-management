@@ -101,6 +101,12 @@ TEST(ModelSpecLoaderTest, RejectsInvalidSchemaAndLayerInvariants)
 {
     ModelSpecRegistry registry;
     const char* badSpecs[] = {
+        R"({"missing-ratios":{"arch":"dsv4","num_hidden_layers":4,"kv_source_layer_ids":[1,3],
+            "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
+        R"({"short-ratios":{"arch":"dsv4","num_hidden_layers":4,"compress_ratios":[0,2,2],
+            "kv_source_layer_ids":[1],"engines":{"sglang":{"supports_direct_linker":true}}}})",
+        R"({"missing-sources":{"arch":"dsv4","num_hidden_layers":4,"compress_ratios":[0,2,2,1],
+            "candidate_source_layer_id":3,"engines":{"sglang":{"supports_direct_linker":true}}}})",
         R"({"a":{"arch":"dsv4","num_hidden_layers":4,"compress_ratios":[0,2,2,1],
             "kv_source_layer_ids":[1,2],"candidate_source_layer_id":3,
             "engines":{"vllm_ascend":{"supports_layerwise":false}}}})",
