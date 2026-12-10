@@ -27,7 +27,6 @@
 #include <string>
 #include "json_utils.h"
 #include "model_spec_loader.h"
-#include "namespace_utils.h"
 
 namespace kv {
 namespace {
@@ -41,16 +40,6 @@ struct ScopedTempFile {
     }
     ~ScopedTempFile() { std::remove(path.c_str()); }
 };
-
-TEST(NamespaceUtilsTest, FormatsAndHashesDeterministically)
-{
-    EXPECT_EQ(FormatNamespaceName("tenant-a"), "tenant-a");
-    EXPECT_EQ(FormatNamespaceName("tenant-a", "group0"), "tenant-a_group0");
-    EXPECT_EQ(FormatNamespaceName("tenant-a", std::nullopt, 2U), "tenant-a_pp2");
-    EXPECT_EQ(FormatNamespaceName("tenant-a", "indexer", 0U), "tenant-a_indexer_pp0");
-    EXPECT_EQ(HashNamespace("tenant-a"), HashNamespace("tenant-a"));
-    EXPECT_NE(HashNamespace("tenant-a"), HashNamespace("tenant-b"));
-}
 
 TEST(ModelSpecLoaderTest, ResolvesArchGeometryAndOrthogonalEngineCapabilities)
 {

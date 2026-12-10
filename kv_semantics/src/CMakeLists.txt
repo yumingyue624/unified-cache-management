@@ -4,7 +4,6 @@ add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/json_utils.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/namespace_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
 )
 add_library(kv_layout SHARED ${KV_LAYOUT_SOURCES})
@@ -12,8 +11,6 @@ target_include_directories(kv_layout
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
         ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
 target_link_libraries(kv_layout PRIVATE ${CMAKE_DL_LIBS})
 set_target_properties(kv_layout PROPERTIES INSTALL_RPATH "$ORIGIN")
