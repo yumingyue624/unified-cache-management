@@ -68,7 +68,7 @@ struct ModelGeometrySpec {
 
 using ModelSpecRegistry = std::unordered_map<std::string, ModelGeometrySpec>;
 
-// Resolves the packaged config/model-configs.json path relative to libkv_layout.so.
+// Resolves the packaged config/model-configs.json path relative to the hosting binary or library.
 Status ResolveDefaultModelConfigsPath(std::string& outPath);
 
 // Parses a model-configs.json file into an in-memory registry.

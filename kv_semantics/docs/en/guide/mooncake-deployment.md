@@ -111,7 +111,7 @@ cmake --build "$MC_BUILD" --target mooncake_master store engine --parallel 8
 
 ## 3. Updating Mooncake in the Python Environment
 
-These commands update a Python environment in place where `mooncake-transfer-engine` is already installed. They copy the compiled Python extensions, Mooncake shared libraries, `mooncake_master`, all four KVClient SDK shared libraries, and `config/model-configs.json` into the Mooncake package directory, setting `RPATH` to `$ORIGIN` so the dynamic loader resolves co-located libraries automatically. If your Mooncake build options differ from Chapter 2, adjust the Mooncake library entries in `artifacts` according to your actual build outputs and the Mooncake documentation:
+These commands update a Python environment in place where `mooncake-transfer-engine` is already installed. They copy the compiled Python extensions, Mooncake shared libraries, `mooncake_master`, all three KVClient SDK shared libraries, `kv_ns_size_tool`, and `config/model-configs.json` into the Mooncake package directory, setting `RPATH` to `$ORIGIN` so the dynamic loader resolves co-located libraries automatically. If your Mooncake build options differ from Chapter 2, adjust the Mooncake library entries in `artifacts` according to your actual build outputs and the Mooncake documentation:
 
 ```bash
 MC_PY_DIR="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("platlib") + "/mooncake")')"
@@ -128,7 +128,6 @@ artifacts=(
   "$MC_BUILD/mooncake-store/src/mooncake_master"
   "$SDK_BUILD/src/libkv_client.so"
   "$SDK_BUILD/src/libkv_transport.so"
-  "$SDK_BUILD/src/libkv_layout.so"
   "$SDK_BUILD/src/kv_ns_size_tool"
   "$SDK_BUILD/metrics/libkv_metrics.so"
 )
@@ -162,7 +161,6 @@ names = {
     "libmooncake_store.so",
     "libkv_client.so",
     "libkv_transport.so",
-    "libkv_layout.so",
     "libkv_metrics.so",
 }
 paths = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()}
@@ -175,7 +173,7 @@ print(model_cfg)
 PY
 ```
 
-The printed paths for `_store`, `engine`, `libmooncake_store.so`, all four `libkv_*.so` libraries, and `config/model-configs.json` should reside under `$MC_PY_DIR`.
+The printed paths for `_store`, `engine`, `libmooncake_store.so`, all three `libkv_*.so` libraries, and `config/model-configs.json` should reside under `$MC_PY_DIR`.
 
 ## 4. Configuring KVClient
 
