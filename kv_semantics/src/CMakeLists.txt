@@ -4,7 +4,6 @@ add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/json_utils.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/namespace_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
 )

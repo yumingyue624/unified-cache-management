@@ -126,4 +126,7 @@ struct OffsetMapAligner {
     Status AlignEntry(std::uint32_t gnsid, std::uint32_t& offset, std::uint64_t length);
 };
 
+// Computes the 32-bit gnsid for a resolved namespace string (matches KeyResolver's XXH32 hash).
+std::uint32_t ComputeNamespaceGnsid(std::string_view kvns);
+
 }  // namespace kv

@@ -37,7 +37,6 @@
 #include "kv_offset_map.h"
 #include "kv_types.h"
 #include "model_spec_loader.h"
-#include "namespace_utils.h"
 #include "task/task_manager.h"
 
 namespace kv::test {
