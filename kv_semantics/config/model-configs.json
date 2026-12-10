@@ -71,9 +71,7 @@
     "num_hidden_layers": 40,
     "num_nextn_predict_layers": 3,
     "head_dim": 512,
-    "qk_rope_head_dim": 64,
     "index_head_dim": 128,
-    "sliding_window": 128,
     "compress_ratios": [
       0, 0,
       2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
