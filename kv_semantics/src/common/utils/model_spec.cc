@@ -39,44 +39,44 @@ std::string ToLower(std::string value)
 
 const ModelGeometrySpec* FindModelSpec(std::string_view name)
 {
+    static const EngineCapabilitySpec glmIndexer{
+        true,
+        false,
+        {0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 66, 70, 74},
+    };
+    static const EngineCapabilitySpec directLinker{false, true, {}};
     static const ModelGeometrySpec glmDsa{
         "dsa",
         78,
         1,
         DsaGeometrySpec{512, 64, 128},
-        {{"vllm_ascend", {true, false, {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
-                                        38, 42, 46, 50, 54, 58, 62, 66, 70, 74}}},
-                        {"sglang", {false, true, {}}}},
+        {{"vllm_ascend", glmIndexer}, {"sglang", directLinker}},
+    };
+
+    static const HybridKdaDsaGeometrySpec glmFlashGeometry{
+        DsaGeometrySpec{512, 0, 128},
+        4, // index K pooling
+        64, // linear attention heads
+        128, // linear head dimension
+        4, // convolution kernel width
+        {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43},
+        {0,  1,  2,  4,  5,  6,  8,  9,  10, 12, 13, 14, 16, 17, 18, 20, 21,
+                        22, 24, 25, 26, 28, 29, 30, 32, 33, 34, 36, 37, 38, 40, 41, 42, 44},
     };
     static const ModelGeometrySpec glmFlash{
-        "hybrid_kda_dsa",
-        45,
-        1,
-        HybridKdaDsaGeometrySpec{
-                                 DsaGeometrySpec{512, 0, 128},
-                                 4,    // index K pooling
-            64,   // linear attention heads
-            128,  // linear head dimension
-            4,    // convolution kernel width
-            {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43},
-                                 {0,  1,  2,  4,  5,  6,  8,  9,  10, 12, 13, 14, 16, 17, 18, 20, 21,
-             22, 24, 25, 26, 28, 29, 30, 32, 33, 34, 36, 37, 38, 40, 41, 42, 44},
-                                 },
-        {{"vllm_ascend", {false, false, {}}}, {"sglang", {false, false, {}}}},
+        "hybrid_kda_dsa", 45, 1, glmFlashGeometry, {{"vllm_ascend", {}}, {"sglang", {}}},
+    };
+
+    static const Dsv4GeometrySpec deepseekFlashGeometry{
+        512, // KV head dimension
+        128, // index head dimension
+        {0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+                                  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+        {2, 8, 14, 20}, // KV source layers
+        20, // candidate source layer
     };
     static const ModelGeometrySpec deepseekFlash{
-        "dsv4",
-        40,
-        3,
-        Dsv4GeometrySpec{
-                         512,  // KV head dimension
-            128,  // index head dimension
-            {0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-             1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
-                         {2, 8, 14, 20},  // KV source layers
-            20,              // candidate source layer
-        },
-        {{"vllm_ascend", {false, false, {}}}, {"sglang", {false, true, {}}}},
+        "dsv4", 40, 3, deepseekFlashGeometry, {{"vllm_ascend", {}}, {"sglang", directLinker}},
     };
 
     static const std::pair<std::string_view, const ModelGeometrySpec*> models[] = {
