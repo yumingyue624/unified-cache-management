@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 #include "key_resolver.h"
+#include "kv_client_config_file.h"
 #include "kv_types.h"
 #include "model_spec.h"
 #include "task/task_manager.h"
@@ -751,6 +752,39 @@ TEST(KvOffsetMapTest, BuildOffsetMapsRejectsZeroLengthOverflowAndDuplicateNamesp
               StatusCode::INVALID_ARGUMENT);
 }
 
+TEST(KvOffsetMapTest, SharedConfigReaderParsesLayoutAndForwardsRuntimeFields)
+{
+    const std::string path = "kv-shared-config-test.conf";
+    {
+        std::ofstream file(path);
+        file << "  # comment\n"
+             << "client.client_id = 42\n"
+             << "inference.engine = sglang\n"
+             << "model.name = glm-5.2\n"
+             << "model.block_size = 64\n"
+             << "model.sglang.use_direct_linker = TRUE\n"
+             << "client.offset_alignment = 0\n"
+             << "client.namespace_value_sizes = first:512, second:256\n"
+             << "waitTimeoutMs = 1000\n";
+    }
+    KvClientConfig cfg;
+    std::vector<std::string> order;
+    std::vector<std::pair<std::string, std::string>> fields;
+    const auto status = ReadKvClientConfigFile(
+        path, cfg, [&](const auto& key, const auto& value) { fields.emplace_back(key, value); },
+        &order);
+    std::remove(path.c_str());
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_EQ(cfg.keyResolution.engine, InferenceEngine::SGLANG);
+    EXPECT_EQ(cfg.modelConfig.blockSize, 64U);
+    EXPECT_TRUE(cfg.modelConfig.sglang.useDirectLinker);
+    EXPECT_EQ(cfg.offsetAlignmentBytes, 0);
+    EXPECT_EQ(order, (std::vector<std::string>{"first", "second"}));
+    ASSERT_EQ(fields.size(), 2U);
+    EXPECT_EQ(fields[0], std::make_pair(std::string("client.client_id"), std::string("42")));
+    EXPECT_EQ(fields[1], std::make_pair(std::string("waitTimeoutMs"), std::string("1000")));
+}
+
 TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
 {
     const std::string path = "kv-offset-map-config-test.conf";
@@ -816,7 +850,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
     }
     KvClientConfig cliCfg;
     std::vector<std::string> manualOrder;
-    ASSERT_TRUE(LoadModelLayoutInputFromFile(path, cliCfg, &manualOrder).ok());
+    ASSERT_TRUE(ReadKvClientConfigFile(path, cliCfg, {}, &manualOrder).ok());
     ASSERT_EQ(manualOrder.size(), 1U);
     EXPECT_EQ(manualOrder[0], "tenant-a");
     EXPECT_EQ(cliCfg.namespaceValueSizes.at("tenant-a"), 8192U);
@@ -839,7 +873,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
              << "model.block_size=64\n"
              << "model.kv_dtype=fp8_e4m3\n";
     }
-    ASSERT_TRUE(LoadModelLayoutInputFromFile(path, cliCfg, &manualOrder).ok());
+    ASSERT_TRUE(ReadKvClientConfigFile(path, cliCfg, {}, &manualOrder).ok());
     cliValueSizes.clear();
     for (const auto& ns : manualOrder) {
         cliValueSizes.emplace(HashNamespace(ns), cliCfg.namespaceValueSizes.at(ns));

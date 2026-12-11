@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "kv_client_config_file.h"
 #include "kv_offset_map.h"
 
 namespace {
@@ -74,9 +75,14 @@ int main(int argc, char** argv)
 
     kv::KvClientConfig clientConfig;
     std::vector<std::string> manualOrder;
-    auto status = kv::LoadModelLayoutInputFromFile(configPath, clientConfig, &manualOrder);
+    auto status = kv::ReadKvClientConfigFile(configPath, clientConfig, {}, &manualOrder);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
+        return 1;
+    }
+
+    if (!clientConfig.modelConfig.Enabled()) {
+        std::cerr << "Error: model.name is not configured in " << configPath << "\n";
         return 1;
     }
 

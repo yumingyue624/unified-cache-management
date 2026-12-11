@@ -3,6 +3,7 @@ find_package(Threads REQUIRED)
 add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_client_config_file.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
 )

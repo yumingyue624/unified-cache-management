@@ -62,34 +62,6 @@ struct NamespaceOffsetMap {
     std::unordered_map<std::uint32_t, OffsetMapEntry> offsetMap;
 };
 
-// Tracks which model.* prefixes were seen during config parsing to reject cross-engine mismatches.
-struct ModelConfigParseTracker {
-    bool anyModelKey{false};
-    bool anyVllmKey{false};
-    bool anySglangKey{false};
-};
-
-// Parses a single model.* / model.vllm.* / model.sglang.* key-value pair.
-// Sets handled=true if key starts with "model.". Shared by KvClientConfig::LoadFromFile and CLI.
-Status TryParseModelConfigKey(std::string_view key, std::string_view value,
-                              KvModelConfig& modelConfig, ModelConfigParseTracker& tracker,
-                              bool& handled);
-
-// Validates cross-engine isolation and required model.name after all config lines are parsed.
-Status ValidateParsedModelConfig(InferenceEngine engine, const KvModelConfig& modelConfig,
-                                 const ModelConfigParseTracker& tracker);
-
-// Parses a comma-separated client.namespace_value_sizes value ("ns1:size1,ns2:size2").
-// Shared by KvClientConfig::LoadFromFile and LoadModelLayoutInputFromFile so CLI and Init agree.
-Status ParseNamespaceValueSizes(std::string_view value,
-                                std::unordered_map<std::string, std::size_t>& outSizes,
-                                std::vector<std::string>* outOrder = nullptr);
-
-// Lightweight standalone loader used by kv_ns_size_tool (zero dependency on libkv_client).
-// Parses inference.engine, client.offset_alignment, client.namespace_value_sizes, and model.*.
-Status LoadModelLayoutInputFromFile(const std::string& configPath, KvClientConfig& outConfig,
-                                    std::vector<std::string>* outManualOrder = nullptr);
-
 // Layer 3: model- and engine-agnostic offset map builder using uint64 accumulation + strict checks.
 Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32_t alignment,
                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
@@ -106,8 +78,7 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
 // When outOrderedValueSizes is non-null, appends the ordered (namespace, value_size) entries
 // produced by the model layout and SGLang warmup registration (for CLI/Init parity).
 Status InitModelOffsetMaps(
-    const KvClientConfig& config,
-    std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+    const KvClientConfig& config, std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
     std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
     std::vector<std::pair<std::string, std::size_t>>* outOrderedValueSizes = nullptr);
 

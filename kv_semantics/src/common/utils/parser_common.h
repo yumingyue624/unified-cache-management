@@ -28,11 +28,11 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "config_value.h"
 #include "kv_transport.h"
 
 namespace kv {
 
-std::string TrimConfigValue(const std::string& value);
 std::vector<std::string> SplitConfigValue(const std::string& value, char delimiter);
 std::uint64_t ParseConfigUint64(const std::string& value);
 // Fallback overloads preserve the AICPU configuration's full-value/range checks.
