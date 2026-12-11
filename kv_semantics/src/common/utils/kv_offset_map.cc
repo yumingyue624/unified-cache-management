@@ -23,7 +23,6 @@
  * */
 #include "kv_offset_map.h"
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -31,6 +30,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
+#include "config_value.h"
 #include "model_spec.h"
 #define XXH_INLINE_ALL
 #include "xxhash.h"
@@ -62,15 +62,6 @@ std::string FormatNamespaceName(std::string_view baseKvns,
         kvns.append(std::to_string(*ppRank));
     }
     return kvns;
-}
-
-std::string ToLower(std::string_view text)
-{
-    std::string out(text);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return out;
 }
 
 Status AlignUp64(std::uint64_t value, std::uint32_t alignment, std::uint64_t& out)

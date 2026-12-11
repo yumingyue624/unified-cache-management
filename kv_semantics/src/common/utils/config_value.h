@@ -23,6 +23,8 @@
  * */
 #pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <string>
 
 namespace kv {
@@ -33,6 +35,13 @@ inline std::string TrimConfigValue(const std::string& value)
     if (begin == std::string::npos) { return ""; }
     const auto end = value.find_last_not_of(" \t\r\n");
     return value.substr(begin, end - begin + 1);
+}
+
+inline std::string ToLower(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return value;
 }
 
 }  // namespace kv
