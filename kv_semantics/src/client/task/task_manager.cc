@@ -152,7 +152,8 @@ std::size_t ClientTaskManager::CursorKeyHash::operator()(const CursorKey& key) c
 }
 
 Status ClientTaskManager::ConfigureOffsets(
-    const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes)
+    const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps)
 {
     if (config.offsetAlignmentBytes < 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "offset alignment cannot be negative");
@@ -160,6 +161,7 @@ Status ClientTaskManager::ConfigureOffsets(
     offsetAlignmentBytes_ = config.offsetAlignmentBytes;
     engine_ = config.keyResolution.engine;
     valueSizes_ = &valueSizes;
+    offsetMaps_ = std::move(offsetMaps);
     return Status::OK();
 }
 
@@ -167,6 +169,7 @@ void ClientTaskManager::ResetOffsets()
 {
     readCursors_.clear();
     writeCursors_.clear();
+    offsetMaps_.clear();
 }
 
 Status ClientTaskManager::AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize,
@@ -221,9 +224,20 @@ Status ClientTaskManager::AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entri
     return Status::OK();
 }
 
+Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const
+{
+    OffsetMapAligner aligner{&offsetMaps_, valueSizes_};
+    for (auto& entry : entries) {
+        auto status = aligner.AlignEntry(entry.key.gnsid, entry.offset, entry.buffer.region.size);
+        if (!status.ok()) { return status; }
+    }
+    return Status::OK();
+}
+
 Status ClientTaskManager::AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates,
                                        bool load)
 {
+    if (!offsetMaps_.empty()) { return AlignWithOffsetMap(task.entries); }
     if (offsetAlignmentBytes_ <= 1 || task.entries.empty()) { return Status::OK(); }
     if (engine_ == InferenceEngine::SGLANG) { return AlignFixedOffsets(task.entries); }
     if (engine_ != InferenceEngine::VLLM_ASCEND) { return Status::OK(); }

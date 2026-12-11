@@ -88,7 +88,7 @@ cmake -S "$SDK_SRC" -B "$SDK_BUILD" -G Ninja \
   -DBUILD_KV_CLIENT_PROVIDER_AICPU=OFF \
   -DBUILD_KV_CLIENT_PROVIDER_AIV=OFF \
   -DBUILD_UNIT_TESTS=OFF
-cmake --build "$SDK_BUILD" --target kv_client --parallel 8
+cmake --build "$SDK_BUILD" --target kv_client kv_ns_size_tool --parallel 8
 ```
 
 To build Mooncake with KVClient support, enable `STORE_USE_KVCLIENT=ON` and set `KVCLIENT_INCLUDE_DIR` and `KVCLIENT_LIBRARY`. The example below builds the C++ Store with Ascend Direct; if your deployment enables other transports or metadata services, retain your existing build options and add these settings along with `-DBUILD_SHARED_LIBS=ON` (see the [Mooncake source build guide](https://github.com/nrj868/Mooncake/blob/develop/docs/source/getting_started/build.md) for component options and dependencies):
@@ -111,7 +111,7 @@ cmake --build "$MC_BUILD" --target mooncake_master store engine --parallel 8
 
 ## 3. Updating Mooncake in the Python Environment
 
-These commands update a Python environment in place where `mooncake-transfer-engine` is already installed. They copy the compiled Python extensions, Mooncake shared libraries, `mooncake_master`, and the three KVClient SDK shared libraries into the Mooncake package directory, setting `RPATH` to `$ORIGIN` so the dynamic loader resolves co-located libraries automatically. If your Mooncake build options differ from Chapter 2, adjust the Mooncake library entries in `artifacts` according to your actual build outputs and the Mooncake documentation:
+These commands update a Python environment in place where `mooncake-transfer-engine` is already installed. They copy the compiled Python extensions, Mooncake shared libraries, `mooncake_master`, all three KVClient SDK shared libraries, `kv_ns_size_tool` and `cal_ns_sizes.sh` into the Mooncake package directory, setting `RPATH` to `$ORIGIN` so the dynamic loader resolves co-located libraries automatically. If your Mooncake build options differ from Chapter 2, adjust the Mooncake library entries in `artifacts` according to your actual build outputs and the Mooncake documentation:
 
 ```bash
 MC_PY_DIR="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("platlib") + "/mooncake")')"
@@ -128,14 +128,16 @@ artifacts=(
   "$MC_BUILD/mooncake-store/src/mooncake_master"
   "$SDK_BUILD/src/libkv_client.so"
   "$SDK_BUILD/src/libkv_transport.so"
+  "$SDK_BUILD/src/kv_ns_size_tool"
   "$SDK_BUILD/metrics/libkv_metrics.so"
 )
 
 (
   set -e
   for artifact in "${artifacts[@]}"; do test -r "$artifact"; done
+  test -s "$SDK_SRC/scripts/cal_ns_sizes.sh"
   install -d "$MC_PY_DIR/store"
-  install -m 755 "${artifacts[@]}" "$MC_PY_DIR/"
+  install -m 755 "${artifacts[@]}" "$SDK_SRC/scripts/cal_ns_sizes.sh" "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/"{__init__,buffer_pool}.py "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/store/__init__.py" "$MC_PY_DIR/store/"
   for artifact in "${artifacts[@]}"; do
@@ -153,7 +155,12 @@ from mooncake import _store, engine
 from mooncake.store import MooncakeDistributedStore
 
 print(_store.__file__, engine.__file__, sep="\n")
-names = {"libmooncake_store.so", "libkv_client.so", "libkv_transport.so", "libkv_metrics.so"}
+names = {
+    "libmooncake_store.so",
+    "libkv_client.so",
+    "libkv_transport.so",
+    "libkv_metrics.so",
+}
 paths = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()}
 for path in sorted(paths):
     if Path(path).name in names:

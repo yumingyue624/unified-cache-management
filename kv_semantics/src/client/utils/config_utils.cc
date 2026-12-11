@@ -24,12 +24,10 @@
 #include "config_utils.h"
 #include <algorithm>
 #include <cctype>
-#include <charconv>
-#include <fstream>
-#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "kv_client_config_file.h"
 #include "logger.h"
 #include "parser_common.h"
 #include "status_utils.h"
@@ -41,13 +39,6 @@ bool ParseClientBool(const std::string& value)
 {
     const auto normalized = ToLower(value);
     return normalized == "1" || normalized == "true";
-}
-
-bool ParseValueSize(std::string_view text, std::size_t& value)
-{
-    const auto end = text.data() + text.size();
-    const auto [rest, error] = std::from_chars(text.data(), end, value);
-    return error == std::errc{} && rest == end && value != 0;
 }
 
 void ApplyClientViewEndpointField(NodeEndpoint& endpoint, const std::string& key,
@@ -140,25 +131,9 @@ NodeEndpoint ParseClientViewEndpoint(const std::string& value)
 
 Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfig& config)
 {
-    std::ifstream configFile{configPath};
-    if (!configFile.is_open()) {
-        const auto message = "failed to open asu client config, path=" + configPath;
-        return ASU_LOG_ERROR_STATUS(StatusCode::NOT_FOUND, message);
-    }
-
-    config = KvClientConfig{};
     std::unordered_map<NodeId, NodeInfo> asuInfos;
     std::vector<std::pair<std::string, std::string>> transportFields;
-    std::string line;
-    while (std::getline(configFile, line)) {
-        line = TrimConfigValue(line);
-        if (line.empty() || line[0] == '#') { continue; }
-
-        const auto pos = line.find('=');
-        if (pos == std::string::npos) { continue; }
-
-        const auto key = TrimConfigValue(line.substr(0, pos));
-        const auto value = TrimConfigValue(line.substr(pos + 1));
+    const auto handleField = [&](const std::string& key, const std::string& value) {
         if (key == "client.clientId" || key == "client.client_id") {
             config.clientId = value;
         } else if (key == "client.maxInflightTasks" || key == "client.max_inflight_tasks") {
@@ -172,43 +147,11 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
             const auto waitTimeoutMs = ParseConfigUint64(value);
             config.defaultWaitTimeoutMs = waitTimeoutMs;
             config.timeoutMs = waitTimeoutMs;
-        } else if (key == "client.namespace_value_sizes") {
-            for (const auto& entry : SplitConfigValue(value, ',')) {
-                const auto pos = entry.rfind(':');
-                const auto namespaceName = TrimConfigValue(entry.substr(0, pos));
-                std::size_t bytes;
-                if (pos == std::string::npos || namespaceName.empty() ||
-                    !ParseValueSize(TrimConfigValue(entry.substr(pos + 1)), bytes)) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "invalid namespace size: " + entry);
-                }
-                if (!config.namespaceValueSizes.emplace(namespaceName, bytes).second) {
-                    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                         "duplicate namespace: " + namespaceName);
-                }
-            }
-        } else if (key == "client.offset_alignment") {
-            const auto end = value.data() + value.size();
-            const auto [rest, error] =
-                std::from_chars(value.data(), end, config.offsetAlignmentBytes);
-            if (error != std::errc{} || rest != end || config.offsetAlignmentBytes < 0) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "invalid offset alignment in bytes: " + value);
-            }
         } else if (key == "inference.engine") {
-            if (value == "vllm_ascend") {
-                config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
-            } else if (value == "sglang") {
-                config.keyResolution.engine = InferenceEngine::SGLANG;
-            } else {
-                config.keyResolution.engine = InferenceEngine::GENERIC;
-                if (value != "generic") {
-                    KV_WARN(
-                        "Unrecognized inference.engine='{}'; using generic key handling "
-                        "without namespace field extraction",
-                        value);
-                }
-            }
+            KV_WARN(
+                "Unrecognized inference.engine='{}'; using generic key handling "
+                "without namespace field extraction",
+                value);
         } else if (key == "client.useBatchIoForSingleKey" ||
                    key == "client.use_batch_io_for_single_key") {
             config.useBatchIoForSingleKey = ParseClientBool(value);
@@ -265,7 +208,13 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 transportFields.emplace_back(attrKey, value);
             }
         }
+    };
+    const auto status = ReadKvClientConfigFile(configPath, config, handleField);
+    if (status.code == StatusCode::NOT_FOUND) {
+        const auto message = "failed to open asu client config, path=" + configPath;
+        return ASU_LOG_ERROR_STATUS(StatusCode::NOT_FOUND, message);
     }
+    if (!status.ok()) { return status; }
 
     for (auto& transportConfig : config.transportConfigs) {
         transportConfig.timeoutMs = config.timeoutMs;

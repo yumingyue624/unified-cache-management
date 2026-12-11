@@ -246,11 +246,56 @@ struct KeyResolutionConfig {
     InferenceEngine engine{InferenceEngine::GENERIC};
 };
 
+struct VllmModelOptions {
+    bool useLayerwise{true};
+    std::string hardwareProfile{"a2_a3"};
+    std::uint32_t mtpLayers{0};
+    // Speculative tokens for KDA/Mamba conv_state width (conv_kernel - 1 + num_speculative_tokens).
+    // When 0, defaults to mtpLayers; allows num_speculative_tokens > mtpLayers (e.g. 2 with 1
+    // reused MTP layer on GLM-5.3-Flash, up to KDA_MAX_RECURRENT_TOKENS - 1 = 7).
+    std::uint32_t numSpeculativeTokens{0};
+    // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).
+    std::string mambaCacheDtype{"auto"};
+    std::uint64_t layerwiseMaxTransferBytes{0};
+    bool mainKvStrideSplit{false};
+    bool indexerStrideSplit{false};
+    // When true on bulk BF16/FP16 with scale > 1 (block_size > 128), mirrors vllm-ascend v0.30.0
+    // pool_worker.py::_get_combined_cache_transfer_segments (coalesces adjacent NoPE+RoPE views
+    // into 1 slice when contiguous, or `scale` physical-page slices when main_kv_stride_split=true).
+    bool bulkCoalescedMainKv{false};
+};
+
+struct SglangModelOptions {
+    bool useDirectLinker{true};
+    std::string attnBackend{"flashmla"};
+    std::string draftMode{"none"};
+    std::uint32_t draftLayers{0};
+    std::string draftKvDtype;
+    bool swaBoundedReplay{false};
+};
+
+struct KvModelConfig {
+    std::string name;
+    std::string baseKvns;
+    std::uint32_t blockSize{0};
+    std::string kvDtype;
+    std::string indexerDtype;
+    std::uint32_t ppSize{1};
+    std::vector<std::uint32_t> ppLayerCounts;
+    std::uint32_t tpSize{1};
+
+    VllmModelOptions vllm;
+    SglangModelOptions sglang;
+
+    bool Enabled() const noexcept { return !name.empty(); }
+};
+
 struct KvClientConfig {
     // Loads client configuration from a key-value file without initializing a client.
     static Status LoadFromFile(const std::string& configPath, KvClientConfig& config);
 
     KeyResolutionConfig keyResolution;
+    KvModelConfig modelConfig;
     std::string clientId;
     std::vector<std::string> viewServiceAddrs;
 

@@ -88,7 +88,7 @@ cmake -S "$SDK_SRC" -B "$SDK_BUILD" -G Ninja \
   -DBUILD_KV_CLIENT_PROVIDER_AICPU=OFF \
   -DBUILD_KV_CLIENT_PROVIDER_AIV=OFF \
   -DBUILD_UNIT_TESTS=OFF
-cmake --build "$SDK_BUILD" --target kv_client --parallel 8
+cmake --build "$SDK_BUILD" --target kv_client kv_ns_size_tool --parallel 8
 ```
 
 Mooncake 接入 KVClient 需要开启 `STORE_USE_KVCLIENT=ON`，并指定 `KVCLIENT_INCLUDE_DIR` 与 `KVCLIENT_LIBRARY`。以下为使用 C++ Store 与 Ascend Direct 的编译示例；若已有部署启用了其他传输后端或元数据服务，可沿用原有构建选项并补齐上述配置（以及 `-DBUILD_SHARED_LIBS=ON`），各选项及依赖要求详见 [Mooncake 源码构建文档](https://github.com/nrj868/Mooncake/blob/develop/docs/source/getting_started/build.md)：
@@ -111,7 +111,7 @@ cmake --build "$MC_BUILD" --target mooncake_master store engine --parallel 8
 
 ## 3. 更新 Python 环境中的 Mooncake 包
 
-以下步骤用于**原地更新已安装 `mooncake-transfer-engine` 的 Python 环境**，将本次编译的 Python 扩展、Mooncake 动态库、`mooncake_master` 以及三个 KVClient SDK 动态库安装到同一目录，并通过 `patchelf` 将 `RPATH` 设为 `$ORIGIN`。若第 2 节调整了 Mooncake 构建选项，请参考 Mooncake 文档并按实际编译产物调整下方 `artifacts` 中的 Mooncake 库列表：
+以下步骤用于**原地更新已安装 `mooncake-transfer-engine` 的 Python 环境**，将本次编译的 Python 扩展、Mooncake 动态库、`mooncake_master`、三个 KVClient SDK 动态库、`kv_ns_size_tool` 以及`cal_ns_sizes.sh` 安装到同一目录，并通过 `patchelf` 将 `RPATH` 设为 `$ORIGIN`。若第 2 节调整了 Mooncake 构建选项，请参考 Mooncake 文档并按实际编译产物调整下方 `artifacts` 中的 Mooncake 库列表：
 
 ```bash
 MC_PY_DIR="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("platlib") + "/mooncake")')"
@@ -128,14 +128,16 @@ artifacts=(
   "$MC_BUILD/mooncake-store/src/mooncake_master"
   "$SDK_BUILD/src/libkv_client.so"
   "$SDK_BUILD/src/libkv_transport.so"
+  "$SDK_BUILD/src/kv_ns_size_tool"
   "$SDK_BUILD/metrics/libkv_metrics.so"
 )
 
 (
   set -e
   for artifact in "${artifacts[@]}"; do test -r "$artifact"; done
+  test -s "$SDK_SRC/scripts/cal_ns_sizes.sh"
   install -d "$MC_PY_DIR/store"
-  install -m 755 "${artifacts[@]}" "$MC_PY_DIR/"
+  install -m 755 "${artifacts[@]}" "$SDK_SRC/scripts/cal_ns_sizes.sh" "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/"{__init__,buffer_pool}.py "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/store/__init__.py" "$MC_PY_DIR/store/"
   for artifact in "${artifacts[@]}"; do
@@ -153,7 +155,12 @@ from mooncake import _store, engine
 from mooncake.store import MooncakeDistributedStore
 
 print(_store.__file__, engine.__file__, sep="\n")
-names = {"libmooncake_store.so", "libkv_client.so", "libkv_transport.so", "libkv_metrics.so"}
+names = {
+    "libmooncake_store.so",
+    "libkv_client.so",
+    "libkv_transport.so",
+    "libkv_metrics.so",
+}
 paths = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()}
 for path in sorted(paths):
     if Path(path).name in names:
@@ -161,7 +168,7 @@ for path in sorted(paths):
 PY
 ```
 
-输出的 `_store`、`engine`、`libmooncake_store.so` 以及三个 `libkv_*.so` 均应位于 `$MC_PY_DIR` 目录下。
+输出的 `_store`、`engine`、`libmooncake_store.so`、三个 `libkv_*.so` 均应位于 `$MC_PY_DIR` 目录下。
 
 ## 4. 配置 KVClient
 

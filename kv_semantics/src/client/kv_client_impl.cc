@@ -31,6 +31,7 @@
 #include <utility>
 #include "device.h"
 #include "kv_metrics/metrics.h"
+#include "kv_offset_map.h"
 #include "kv_types.h"
 #include "logger.h"
 #include "parser_common.h"
@@ -135,7 +136,13 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
-    auto offsetStatus = taskManager_.ConfigureOffsets(config, valueSizesByGnsid_);
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
+    if (config.modelConfig.Enabled()) {
+        auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps);
+        if (!layoutStatus.ok()) { return layoutStatus; }
+    }
+    auto offsetStatus =
+        taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, std::move(offsetMaps));
     if (!offsetStatus.ok()) { return offsetStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);

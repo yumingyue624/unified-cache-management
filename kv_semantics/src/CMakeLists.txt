@@ -2,7 +2,29 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(common/runtime)
 
+set(KV_LAYOUT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_client_config_file.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
+)
+add_library(kv_layout OBJECT ${KV_LAYOUT_SOURCES})
+target_include_directories(kv_layout
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
+)
+set_target_properties(kv_layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_executable(kv_ns_size_tool ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc)
+target_link_libraries(kv_ns_size_tool PRIVATE kv_layout)
+
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
+list(REMOVE_ITEM KV_COMMON_SOURCES
+    ${KV_LAYOUT_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc
+)
 file(GLOB KV_TRANSPORT_SOURCES CONFIGURE_DEPENDS
     trans/*.cc
     trans/buffer/*.cc
@@ -133,7 +155,7 @@ target_include_directories(kv_client
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
 target_link_libraries(kv_client PUBLIC kv_transport pthread)
-target_link_libraries(kv_client PRIVATE kv_metrics)
+target_link_libraries(kv_client PRIVATE kv_layout kv_metrics)
 target_compile_definitions(kv_client PRIVATE SPDLOG_FMT_EXTERNAL)
 
 set(INSTALL_REL_PATH "kv_semantics/src")
@@ -141,3 +163,9 @@ set_target_properties(kv_client PROPERTIES INSTALL_RPATH "$ORIGIN")
 set_target_properties(kv_transport PROPERTIES INSTALL_RPATH "$ORIGIN")
 install(TARGETS kv_client kv_transport LIBRARY DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
 install(TARGETS kv_client kv_transport LIBRARY DESTINATION ucm/store/asu COMPONENT ucm)
+install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
+install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ucm/store/asu COMPONENT ucm)
+install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
+        DESTINATION kv_semantics/scripts COMPONENT ucm)
+install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
+        DESTINATION ucm/store/asu COMPONENT ucm)
