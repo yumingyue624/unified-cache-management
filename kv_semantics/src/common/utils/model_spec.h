@@ -82,7 +82,7 @@ struct ModelGeometrySpec {
     std::uint32_t numHiddenLayers{0};
     std::uint32_t numNextnPredictLayers{0};
     ArchGeometrySpec geometry;
-    std::optional<VllmEngineSpec> vllm;
+    VllmEngineSpec vllm;
     std::optional<SglangEngineSpec> sglang;
 };
 

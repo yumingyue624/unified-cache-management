@@ -38,9 +38,8 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_EQ(spec->numHiddenLayers, 78U);
     ASSERT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec->geometry));
     EXPECT_EQ(std::get<DsaGeometrySpec>(spec->geometry).kvLoraRank, 512U);
-    ASSERT_TRUE(spec->vllm.has_value());
-    EXPECT_TRUE(spec->vllm->supportsLayerwise);
-    EXPECT_EQ(spec->vllm->indexerLayerIndices.size(), 21U);
+    EXPECT_TRUE(spec->vllm.supportsLayerwise);
+    EXPECT_EQ(spec->vllm.indexerLayerIndices.size(), 21U);
 
     cfg.name = "glm-5.3";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
