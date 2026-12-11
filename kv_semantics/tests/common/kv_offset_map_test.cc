@@ -21,22 +21,20 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  * */
-#include <gtest/gtest.h>
-
+#include "kv_offset_map.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <gtest/gtest.h>
 #include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include "json_utils.h"
 #include "key_resolver.h"
-#include "kv_offset_map.h"
 #include "kv_types.h"
-#include "model_spec_loader.h"
+#include "model_spec.h"
 #include "task/task_manager.h"
 
 namespace kv::test {
@@ -827,7 +825,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
     cliValueSizes.emplace(HashNamespace("tenant-a"), cliCfg.namespaceValueSizes.at("tenant-a"));
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> cliMaps;
     std::vector<std::pair<std::string, std::size_t>> orderedValueSizes;
-    EXPECT_EQ(InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, "", &orderedValueSizes).code,
+    EXPECT_EQ(InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, &orderedValueSizes).code,
               StatusCode::INVALID_ARGUMENT);
 
     // Matching manual warmup + extra custom namespace succeeds identically in CLI & Init.
@@ -846,8 +844,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
     for (const auto& ns : manualOrder) {
         cliValueSizes.emplace(HashNamespace(ns), cliCfg.namespaceValueSizes.at(ns));
     }
-    ASSERT_TRUE(
-        InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, "", &orderedValueSizes).ok());
+    ASSERT_TRUE(InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, &orderedValueSizes).ok());
     ASSERT_EQ(orderedValueSizes.size(), 3U);
     EXPECT_EQ(orderedValueSizes[0].first, "tenant-a_k_pp0");
     EXPECT_EQ(orderedValueSizes[1].first, "tenant-a_indexer_pp0");
@@ -930,7 +927,7 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     EXPECT_EQ(mgr.AlignWithOffsetMap(unknownNs).code, StatusCode::INVALID_ARGUMENT);
 }
 
-TEST(KvOffsetMapTest, ModelSpecLoaderParsesExplicitArchAndOrthogonalEngineCapabilities)
+TEST(KvOffsetMapTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 {
     ModelGeometrySpec spec;
     EngineCapabilitySpec engineSpec;
@@ -966,64 +963,6 @@ TEST(KvOffsetMapTest, ModelSpecLoaderParsesExplicitArchAndOrthogonalEngineCapabi
     ASSERT_TRUE(dsv4Geom.candidateSourceLayerId.has_value());
     EXPECT_EQ(*dsv4Geom.candidateSourceLayerId, 20U);
     EXPECT_FALSE(engineSpec.supportsLayerwise);
-}
-
-TEST(KvOffsetMapTest, ModelSpecLoaderRejectsInvalidCandidateAndZeroRatioSourceLayer)
-{
-    const std::string path = "kv-offset-map-bad-spec-test.json";
-    ModelSpecRegistry registry;
-
-    // candidate_source_layer_id not listed in kv_source_layer_ids is rejected.
-    {
-        std::ofstream file(path);
-        file << R"({
-  "bad-cand": {
-    "arch": "dsv4",
-    "num_hidden_layers": 4,
-    "head_dim": 512,
-    "index_head_dim": 128,
-    "compress_ratios": [0, 2, 2, 1],
-    "kv_source_layer_ids": [1, 2],
-    "candidate_source_layer_id": 3,
-    "engines": { "vllm_ascend": { "supports_layerwise": false } }
-  }
-})";
-    }
-    EXPECT_EQ(LoadModelSpecsFromFile(path, registry).code, StatusCode::INVALID_ARGUMENT);
-
-    // kv_source_layer_id pointing to a compress_ratio=0 layer is rejected.
-    {
-        std::ofstream file(path);
-        file << R"({
-  "bad-ratio": {
-    "arch": "dsv4",
-    "num_hidden_layers": 4,
-    "head_dim": 512,
-    "index_head_dim": 128,
-    "compress_ratios": [0, 2, 2, 1],
-    "kv_source_layer_ids": [0, 2],
-    "engines": { "sglang": { "supports_layerwise": false, "supports_direct_linker": true } }
-  }
-})";
-    }
-    EXPECT_EQ(LoadModelSpecsFromFile(path, registry).code, StatusCode::INVALID_ARGUMENT);
-
-    std::remove(path.c_str());
-}
-
-
-TEST(KvOffsetMapTest, ModelSpecLoaderRequiresCompleteDsv4SourceGeometry)
-{
-    const std::string path = "kv-dsv4-incomplete-test.json";
-    std::ofstream(path) << R"({
-      "deepseek-v4.1-flash": {
-        "arch": "dsv4", "num_hidden_layers": 4, "compress_ratios": [0,2,2],
-        "kv_source_layer_ids": [1], "engines": {"sglang": {"supports_direct_linker":true}}
-      }
-    })";
-    ModelSpecRegistry registry;
-    EXPECT_EQ(LoadModelSpecsFromFile(path, registry).code, StatusCode::INVALID_ARGUMENT);
-    std::remove(path.c_str());
 }
 
 TEST(KvOffsetMapTest, ConnectorKeysSelectTheComputedNamespaces)
@@ -1312,41 +1251,6 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
     EXPECT_EQ(
         ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badPp, kAlignmentBytes, mapsByGnsid).code,
         StatusCode::UNSUPPORTED);
-}
-
-TEST(KvOffsetMapTest, JsonUtilsParsesValuesExtractsFieldsAndRejectsMalformedJson)
-{
-    JsonValue root;
-    ASSERT_TRUE(
-        ParseJson(
-            R"({"name":"glm\t5","flag":true,"u32":42,"u64":5000000000,"arr":[1,2],"nil":null})",
-            root)
-            .ok());
-    ASSERT_EQ(root.type, JsonValue::Type::OBJECT);
-    std::string name;
-    bool flag = false;
-    std::uint32_t u32 = 0;
-    std::uint64_t u64 = 0;
-    std::vector<std::uint32_t> arr;
-    ASSERT_TRUE(GetField(root.objectValue, "name", name).ok());
-    ASSERT_TRUE(TryGetField(root.objectValue, "flag", flag).ok());
-    ASSERT_TRUE(TryGetField(root.objectValue, "u32", u32).ok());
-    ASSERT_TRUE(TryGetField(root.objectValue, "u64", u64).ok());
-    ASSERT_TRUE(TryGetField(root.objectValue, "arr", arr).ok());
-    EXPECT_EQ(name, "glm\t5");
-    EXPECT_TRUE(flag);
-    EXPECT_EQ(u32, 42U);
-    EXPECT_EQ(u64, 5000000000ULL);
-    EXPECT_EQ(arr, (std::vector<std::uint32_t>{1U, 2U}));
-    EXPECT_EQ(TryGetField(root.objectValue, "u64", u32).code, StatusCode::INVALID_ARGUMENT);
-
-    const char* badJson[] = {R"({"a":01})", R"({"a":1.5})", R"({"a":1,"a":2})",
-                             "{\"a\":\"bad\x01ctrl\"}", R"({"a":1} trailing)"};
-    for (const char* bad : badJson) {
-        EXPECT_EQ(ParseJson(bad, root).code, StatusCode::INVALID_ARGUMENT);
-    }
-    const std::string deep = std::string(70, '[') + std::string(70, ']');
-    EXPECT_EQ(ParseJson(deep, root).code, StatusCode::INVALID_ARGUMENT);
 }
 
 }  // namespace

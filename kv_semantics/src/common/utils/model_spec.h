@@ -33,7 +33,7 @@
 
 namespace kv {
 
-// Per-engine orthogonal capability flags and layout metadata declared in model-configs.json.
+// Per-engine orthogonal capability flags and layout metadata declared for each built-in model.
 // Presence of an engine entry implies baseline (bulk) support for vllm_ascend; orthogonal
 // capabilities such as layerwise or direct_linker are gated explicitly by boolean flags.
 struct EngineCapabilitySpec {
@@ -70,12 +70,10 @@ struct Dsv4GeometrySpec {
     std::optional<std::uint32_t> candidateSourceLayerId;
 };
 
-using ArchGeometrySpec =
-    std::variant<DsaGeometrySpec, HybridKdaDsaGeometrySpec, Dsv4GeometrySpec>;
+using ArchGeometrySpec = std::variant<DsaGeometrySpec, HybridKdaDsaGeometrySpec, Dsv4GeometrySpec>;
 
 // Pure declarative model architecture, geometry, and supported engines (Layer 1).
 struct ModelGeometrySpec {
-    std::string name;
     std::string arch;  // Explicit KV architecture family: "dsa" / "hybrid_kda_dsa" / "dsv4"
     std::uint32_t numHiddenLayers{0};
     std::uint32_t numNextnPredictLayers{0};
@@ -83,18 +81,9 @@ struct ModelGeometrySpec {
     std::unordered_map<std::string, EngineCapabilitySpec> engines;
 };
 
-using ModelSpecRegistry = std::unordered_map<std::string, ModelGeometrySpec>;
-
-// Resolves the packaged config/model-configs.json path relative to the hosting binary or library.
-Status ResolveDefaultModelConfigsPath(std::string& outPath);
-
-// Parses a model-configs.json file into an in-memory registry.
-Status LoadModelSpecsFromFile(const std::string& filePath, ModelSpecRegistry& registry);
-
 // Resolves a whitelisted model and validates orthogonal engine capabilities.
 // Returns StatusCode::UNSUPPORTED when the model, engine, or requested capability is unsupported.
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        ModelGeometrySpec& outSpec, EngineCapabilitySpec& outEngineSpec,
-                        const std::string& specsFileOverride = "");
+                        ModelGeometrySpec& outSpec, EngineCapabilitySpec& outEngineSpec);
 
 }  // namespace kv
