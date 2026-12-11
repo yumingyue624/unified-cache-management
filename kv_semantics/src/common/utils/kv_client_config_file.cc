@@ -31,7 +31,6 @@ namespace kv {
 namespace {
 
 // Tracks which model.* prefixes were seen during config parsing to reject cross-engine mismatches.
-// model.* prefixes were seen during config parsing to reject cross-engine mismatches.
 struct ModelConfigParseTracker {
     bool anyModelKey{false};
     bool anyVllmKey{false};

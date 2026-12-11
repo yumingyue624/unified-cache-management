@@ -41,11 +41,9 @@ ModelGeometrySpec BuildGlmDsaSpec()
     geom.indexHeadDim = 128;
     spec.geometry = geom;
 
-    VllmEngineSpec vllm;
-    vllm.supportsLayerwise = true;
-    vllm.indexerLayerIndices = {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
-                                38, 42, 46, 50, 54, 58, 62, 66, 70, 74};
-    spec.vllm = std::move(vllm);
+    spec.vllm.supportsLayerwise = true;
+    spec.vllm.indexerLayerIndices = {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
+                                     38, 42, 46, 50, 54, 58, 62, 66, 70, 74};
 
     SglangEngineSpec sglang;
     sglang.supportsDirectLinker = true;
@@ -69,8 +67,6 @@ ModelGeometrySpec BuildGlmFlashSpec()
     geom.linearConvKernelDim = 4;
     geom.fullAttnLayerIds = {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43};
     spec.geometry = std::move(geom);
-
-    spec.vllm = VllmEngineSpec{};
     return spec;
 }
 
@@ -90,8 +86,6 @@ ModelGeometrySpec BuildDeepseekV41FlashSpec()
         {20, 1, true},
     };
     spec.geometry = std::move(geom);
-
-    spec.vllm = VllmEngineSpec{};
 
     SglangEngineSpec sglang;
     sglang.supportsDirectLinker = true;
@@ -116,45 +110,6 @@ const ModelGeometrySpec* GetModelSpec(std::string_view name)
     return nullptr;
 }
 
-Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelConfig,
-                             const ModelGeometrySpec& spec)
-{
-    if (engine == InferenceEngine::VLLM_ASCEND) {
-        if (!spec.vllm.has_value()) {
-            return Status::Error(
-                StatusCode::UNSUPPORTED,
-                "engine 'vllm_ascend' is not supported for model '" + modelConfig.name + "'");
-        }
-        if (modelConfig.vllm.useLayerwise && !spec.vllm->supportsLayerwise) {
-            return Status::Error(StatusCode::UNSUPPORTED,
-                                 "model '" + modelConfig.name +
-                                     "' does not support vllm_ascend layerwise "
-                                     "(set model.vllm.use_layerwise=false for bulk mode)");
-        }
-        return Status::OK();
-    }
-    if (engine == InferenceEngine::SGLANG) {
-        if (!spec.sglang.has_value()) {
-            return Status::Error(
-                StatusCode::UNSUPPORTED,
-                "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
-        }
-        if (!modelConfig.sglang.useDirectLinker) {
-            return Status::Error(StatusCode::UNSUPPORTED,
-                                 "sglang model offset mapping currently requires "
-                                 "model.sglang.use_direct_linker=true");
-        }
-        if (!spec.sglang->supportsDirectLinker) {
-            return Status::Error(
-                StatusCode::UNSUPPORTED,
-                "model '" + modelConfig.name + "' does not support sglang direct_linker");
-        }
-        return Status::OK();
-    }
-    return Status::Error(StatusCode::INVALID_ARGUMENT,
-                         "model offset mapping requires inference.engine=vllm_ascend or sglang");
-}
-
 }  // namespace
 
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
@@ -176,8 +131,30 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
                              "model '" + modelConfig.name + "' has no built-in KV layout");
     }
 
-    auto status = ValidateEngineSupport(engine, modelConfig, *spec);
-    if (!status.ok()) { return status; }
+    if (engine == InferenceEngine::VLLM_ASCEND) {
+        if (modelConfig.vllm.useLayerwise && !spec->vllm.supportsLayerwise) {
+            return Status::Error(StatusCode::UNSUPPORTED,
+                                 "model '" + modelConfig.name +
+                                     "' does not support vllm_ascend layerwise "
+                                     "(set model.vllm.use_layerwise=false for bulk mode)");
+        }
+    } else {
+        if (!spec->sglang.has_value()) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
+        }
+        if (!modelConfig.sglang.useDirectLinker) {
+            return Status::Error(StatusCode::UNSUPPORTED,
+                                 "sglang model offset mapping currently requires "
+                                 "model.sglang.use_direct_linker=true");
+        }
+        if (!spec->sglang->supportsDirectLinker) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "model '" + modelConfig.name + "' does not support sglang direct_linker");
+        }
+    }
 
     outSpec = spec;
     return Status::OK();
