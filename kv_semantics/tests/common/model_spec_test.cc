@@ -30,55 +30,64 @@ namespace {
 TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 {
     KvModelConfig cfg;
-    ModelGeometrySpec spec;
-    EngineCapabilitySpec caps;
+    const ModelGeometrySpec* spec = nullptr;
+
     cfg.name = "GLM-5.2";
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, caps).ok());
-    EXPECT_EQ(spec.numHiddenLayers, 78U);
-    ASSERT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec.geometry));
-    EXPECT_EQ(std::get<DsaGeometrySpec>(spec.geometry).kvLoraRank, 512U);
-    EXPECT_TRUE(caps.supportsLayerwise);
-    EXPECT_EQ(caps.indexerLayerIndices.size(), 21U);
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
+    ASSERT_NE(spec, nullptr);
+    EXPECT_EQ(spec->numHiddenLayers, 78U);
+    ASSERT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec->geometry));
+    EXPECT_EQ(std::get<DsaGeometrySpec>(spec->geometry).kvLoraRank, 512U);
+    ASSERT_TRUE(spec->vllm.has_value());
+    EXPECT_TRUE(spec->vllm->supportsLayerwise);
+    EXPECT_EQ(spec->vllm->indexerLayerIndices.size(), 21U);
 
     cfg.name = "glm-5.3";
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, caps).ok());
-    EXPECT_TRUE(caps.supportsDirectLinker);
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
+    ASSERT_NE(spec, nullptr);
+    ASSERT_TRUE(spec->sglang.has_value());
+    EXPECT_TRUE(spec->sglang->supportsDirectLinker);
 
     cfg.name = "glm-5.3-flash";
     cfg.vllm.useLayerwise = false;
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, caps).ok());
-    EXPECT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec.geometry));
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, caps).code,
-              StatusCode::UNSUPPORTED);
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
+    ASSERT_NE(spec, nullptr);
+    ASSERT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry));
+    EXPECT_EQ(std::get<HybridKdaDsaGeometrySpec>(spec->geometry).fullAttnLayerIds.size(), 11U);
+    EXPECT_FALSE(spec->sglang.has_value());
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
+    EXPECT_EQ(spec, nullptr);
 
     cfg.name = "deepseek-v4.1-flash";
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, caps).ok());
-    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec.geometry));
-    const auto& geometry = std::get<Dsv4GeometrySpec>(spec.geometry);
-    EXPECT_EQ(geometry.compressRatios.size(), spec.numHiddenLayers);
-    EXPECT_EQ(geometry.kvSourceLayerIds, (std::vector<std::uint32_t>{2, 8, 14, 20}));
-    ASSERT_TRUE(geometry.candidateSourceLayerId.has_value());
-    EXPECT_EQ(*geometry.candidateSourceLayerId, 20U);
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
+    ASSERT_NE(spec, nullptr);
+    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec->geometry));
+    const auto& geometry = std::get<Dsv4GeometrySpec>(spec->geometry);
+    ASSERT_EQ(geometry.kvSources.size(), 4U);
+    EXPECT_EQ(geometry.kvSources[0].layerId, 2U);
+    EXPECT_EQ(geometry.kvSources[0].compressRatio, 2U);
+    EXPECT_FALSE(geometry.kvSources[0].hasFoldedCandidate);
+    EXPECT_EQ(geometry.kvSources[3].layerId, 20U);
+    EXPECT_EQ(geometry.kvSources[3].compressRatio, 1U);
+    EXPECT_TRUE(geometry.kvSources[3].hasFoldedCandidate);
     cfg.vllm.useLayerwise = true;
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, caps).code,
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::UNSUPPORTED);
 }
 
 TEST(ModelSpecTest, RejectsUnknownModelAndDisabledModes)
 {
     KvModelConfig cfg;
-    ModelGeometrySpec spec;
-    EngineCapabilitySpec caps;
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, caps).code,
+    const ModelGeometrySpec* spec = nullptr;
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
     cfg.name = "unknown";
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec, caps).code,
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::UNSUPPORTED);
     cfg.name = "glm-5.2";
     cfg.sglang.useDirectLinker = false;
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec, caps).code,
-              StatusCode::UNSUPPORTED);
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::GENERIC, cfg, spec, caps).code,
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::GENERIC, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
 }
 
