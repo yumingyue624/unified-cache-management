@@ -963,40 +963,41 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
 
 TEST(KvOffsetMapTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 {
-    ModelGeometrySpec spec;
-    EngineCapabilitySpec engineSpec;
-
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(true), spec,
-                                 engineSpec)
-                    .ok());
-    EXPECT_EQ(spec.arch, "dsa");
-    EXPECT_EQ(spec.numNextnPredictLayers, 1U);
-    EXPECT_TRUE(engineSpec.supportsLayerwise);
-    ASSERT_EQ(engineSpec.indexerLayerIndices.size(), 21U);
-    EXPECT_EQ(engineSpec.indexerLayerIndices[0], 0U);
-    EXPECT_EQ(engineSpec.indexerLayerIndices[3], 6U);
-    EXPECT_EQ(engineSpec.indexerLayerIndices[20], 74U);
+    const ModelGeometrySpec* spec = nullptr;
 
     ASSERT_TRUE(
-        ResolveModelSpec(InferenceEngine::SGLANG, MakeGlm52SglangConfig(), spec, engineSpec).ok());
-    EXPECT_EQ(spec.arch, "dsa");
-    EXPECT_TRUE(engineSpec.supportsDirectLinker);
-    EXPECT_FALSE(engineSpec.supportsLayerwise);
+        ResolveModelSpec(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(true), spec).ok());
+    ASSERT_NE(spec, nullptr);
+    EXPECT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec->geometry));
+    EXPECT_EQ(spec->numNextnPredictLayers, 1U);
+    ASSERT_TRUE(spec->vllm.has_value());
+    EXPECT_TRUE(spec->vllm->supportsLayerwise);
+    ASSERT_EQ(spec->vllm->indexerLayerIndices.size(), 21U);
+    EXPECT_EQ(spec->vllm->indexerLayerIndices[0], 0U);
+    EXPECT_EQ(spec->vllm->indexerLayerIndices[3], 6U);
+    EXPECT_EQ(spec->vllm->indexerLayerIndices[20], 74U);
+
+    ASSERT_TRUE(
+        ResolveModelSpec(InferenceEngine::SGLANG, MakeGlm52SglangConfig(), spec).ok());
+    ASSERT_NE(spec, nullptr);
+    EXPECT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec->geometry));
+    ASSERT_TRUE(spec->sglang.has_value());
+    EXPECT_TRUE(spec->sglang->supportsDirectLinker);
 
     KvModelConfig dsv4Bulk;
     dsv4Bulk.name = "deepseek-v4.1-flash";
     dsv4Bulk.vllm.useLayerwise = false;
-    ASSERT_TRUE(
-        ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Bulk, spec, engineSpec).ok());
-    EXPECT_EQ(spec.arch, "dsv4");
-    EXPECT_EQ(spec.numHiddenLayers, 40U);
-    EXPECT_EQ(spec.numNextnPredictLayers, 3U);
-    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec.geometry));
-    const auto& dsv4Geom = std::get<Dsv4GeometrySpec>(spec.geometry);
-    EXPECT_EQ(dsv4Geom.kvSourceLayerIds.size(), 4U);
-    ASSERT_TRUE(dsv4Geom.candidateSourceLayerId.has_value());
-    EXPECT_EQ(*dsv4Geom.candidateSourceLayerId, 20U);
-    EXPECT_FALSE(engineSpec.supportsLayerwise);
+    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Bulk, spec).ok());
+    ASSERT_NE(spec, nullptr);
+    EXPECT_EQ(spec->numHiddenLayers, 40U);
+    EXPECT_EQ(spec->numNextnPredictLayers, 3U);
+    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec->geometry));
+    const auto& dsv4Geom = std::get<Dsv4GeometrySpec>(spec->geometry);
+    ASSERT_EQ(dsv4Geom.kvSources.size(), 4U);
+    EXPECT_EQ(dsv4Geom.kvSources[3].layerId, 20U);
+    EXPECT_TRUE(dsv4Geom.kvSources[3].hasFoldedCandidate);
+    ASSERT_TRUE(spec->vllm.has_value());
+    EXPECT_FALSE(spec->vllm->supportsLayerwise);
 }
 
 TEST(KvOffsetMapTest, ConnectorKeysSelectTheComputedNamespaces)

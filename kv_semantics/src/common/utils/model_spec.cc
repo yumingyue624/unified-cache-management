@@ -23,93 +23,109 @@
  * */
 #include "model_spec.h"
 #include <string_view>
+#include <utility>
 #include "config_value.h"
 
 namespace kv {
 namespace {
 
-const EngineCapabilitySpec& DirectLinkerCapability()
+ModelGeometrySpec BuildGlmDsaSpec()
 {
-    static const EngineCapabilitySpec spec{false, true, {}};
+    ModelGeometrySpec spec;
+    spec.numHiddenLayers = 78;
+    spec.numNextnPredictLayers = 1;
+
+    DsaGeometrySpec geom;
+    geom.kvLoraRank = 512;
+    geom.qkRopeHeadDim = 64;
+    geom.indexHeadDim = 128;
+    spec.geometry = geom;
+
+    VllmEngineSpec vllm;
+    vllm.supportsLayerwise = true;
+    vllm.indexerLayerIndices = {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
+                                38, 42, 46, 50, 54, 58, 62, 66, 70, 74};
+    spec.vllm = std::move(vllm);
+
+    SglangEngineSpec sglang;
+    sglang.supportsDirectLinker = true;
+    spec.sglang = sglang;
     return spec;
 }
 
-const ModelGeometrySpec& GlmDsaSpec()
+ModelGeometrySpec BuildGlmFlashSpec()
 {
-    static const EngineCapabilitySpec glmIndexer{
-        true,
-        false,
-        {0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 66, 70, 74},
-    };
-    static const ModelGeometrySpec spec{
-        "dsa",
-        78,
-        1,
-        DsaGeometrySpec{512, 64, 128},
-        {{"vllm_ascend", glmIndexer}, {"sglang", DirectLinkerCapability()}},
-    };
+    ModelGeometrySpec spec;
+    spec.numHiddenLayers = 45;
+    spec.numNextnPredictLayers = 1;
+
+    HybridKdaDsaGeometrySpec geom;
+    geom.dsa.kvLoraRank = 512;
+    geom.dsa.qkRopeHeadDim = 0;
+    geom.dsa.indexHeadDim = 128;
+    geom.indexKpool = 4;
+    geom.linearNumHeads = 64;
+    geom.linearHeadDim = 128;
+    geom.linearConvKernelDim = 4;
+    geom.fullAttnLayerIds = {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43};
+    spec.geometry = std::move(geom);
+
+    spec.vllm = VllmEngineSpec{};
     return spec;
 }
 
-const ModelGeometrySpec& GlmFlashSpec()
+ModelGeometrySpec BuildDeepseekV41FlashSpec()
 {
-    static const HybridKdaDsaGeometrySpec geometry{
-        DsaGeometrySpec{512, 0, 128},
-        4,    // index K pooling
-        64,   // linear attention heads
-        128,  // linear head dimension
-        4,    // convolution kernel width
-        {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43},
-        {0,  1,  2,  4,  5,  6,  8,  9,  10, 12, 13, 14, 16, 17, 18, 20, 21,
-         22, 24, 25, 26, 28, 29, 30, 32, 33, 34, 36, 37, 38, 40, 41, 42, 44},
-    };
-    static const ModelGeometrySpec spec{
-        "hybrid_kda_dsa", 45, 1, geometry, {{"vllm_ascend", {}}, {"sglang", {}}},
-    };
-    return spec;
-}
+    ModelGeometrySpec spec;
+    spec.numHiddenLayers = 40;
+    spec.numNextnPredictLayers = 3;
 
-const ModelGeometrySpec& DeepseekV41FlashSpec()
-{
-    static const Dsv4GeometrySpec geometry{
-        512,  // KV head dimension
-        128,  // index head dimension
-        {0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
-        {2, 8, 14, 20},  // KV source layers
-        20,              // candidate source layer
+    Dsv4GeometrySpec geom;
+    geom.headDim = 512;
+    geom.indexHeadDim = 128;
+    geom.kvSources = {
+        {2, 2, false},
+        {8, 2, false},
+        {14, 2, false},
+        {20, 1, true},
     };
-    static const ModelGeometrySpec spec{
-        "dsv4", 40, 3, geometry, {{"vllm_ascend", {}}, {"sglang", DirectLinkerCapability()}},
-    };
+    spec.geometry = std::move(geom);
+
+    spec.vllm = VllmEngineSpec{};
+
+    SglangEngineSpec sglang;
+    sglang.supportsDirectLinker = true;
+    spec.sglang = sglang;
     return spec;
 }
 
 const ModelGeometrySpec* GetModelSpec(std::string_view name)
 {
-    if (name == "glm-5.2" || name == "glm-5.3") { return &GlmDsaSpec(); }
-    if (name == "glm-5.3-flash") { return &GlmFlashSpec(); }
-    if (name == "deepseek-v4.1-flash") { return &DeepseekV41FlashSpec(); }
+    if (name == "glm-5.2" || name == "glm-5.3") {
+        static const ModelGeometrySpec spec = BuildGlmDsaSpec();
+        return &spec;
+    }
+    if (name == "glm-5.3-flash") {
+        static const ModelGeometrySpec spec = BuildGlmFlashSpec();
+        return &spec;
+    }
+    if (name == "deepseek-v4.1-flash") {
+        static const ModelGeometrySpec spec = BuildDeepseekV41FlashSpec();
+        return &spec;
+    }
     return nullptr;
 }
 
-Status EngineToKey(InferenceEngine engine, std::string& outEngineKey)
-{
-    switch (engine) {
-        case InferenceEngine::VLLM_ASCEND: outEngineKey = "vllm_ascend"; return Status::OK();
-        case InferenceEngine::SGLANG: outEngineKey = "sglang"; return Status::OK();
-        default:
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "model offset mapping requires inference.engine=vllm_ascend or sglang");
-    }
-}
-
-Status ValidateEngineCapabilities(InferenceEngine engine, const KvModelConfig& modelConfig,
-                                  const EngineCapabilitySpec& engineSpec)
+Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelConfig,
+                             const ModelGeometrySpec& spec)
 {
     if (engine == InferenceEngine::VLLM_ASCEND) {
-        if (modelConfig.vllm.useLayerwise && !engineSpec.supportsLayerwise) {
+        if (!spec.vllm.has_value()) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "engine 'vllm_ascend' is not supported for model '" + modelConfig.name + "'");
+        }
+        if (modelConfig.vllm.useLayerwise && !spec.vllm->supportsLayerwise) {
             return Status::Error(StatusCode::UNSUPPORTED,
                                  "model '" + modelConfig.name +
                                      "' does not support vllm_ascend layerwise "
@@ -118,33 +134,41 @@ Status ValidateEngineCapabilities(InferenceEngine engine, const KvModelConfig& m
         return Status::OK();
     }
     if (engine == InferenceEngine::SGLANG) {
+        if (!spec.sglang.has_value()) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
+        }
         if (!modelConfig.sglang.useDirectLinker) {
             return Status::Error(StatusCode::UNSUPPORTED,
                                  "sglang model offset mapping currently requires "
                                  "model.sglang.use_direct_linker=true");
         }
-        if (!engineSpec.supportsDirectLinker) {
+        if (!spec.sglang->supportsDirectLinker) {
             return Status::Error(
                 StatusCode::UNSUPPORTED,
                 "model '" + modelConfig.name + "' does not support sglang direct_linker");
         }
         return Status::OK();
     }
-    return Status::Error(StatusCode::INVALID_ARGUMENT, "unsupported inference engine");
+    return Status::Error(StatusCode::INVALID_ARGUMENT,
+                         "model offset mapping requires inference.engine=vllm_ascend or sglang");
 }
 
 }  // namespace
 
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        ModelGeometrySpec& outSpec, EngineCapabilitySpec& outEngineSpec)
+                        const ModelGeometrySpec*& outSpec)
 {
+    outSpec = nullptr;
     if (!modelConfig.Enabled()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.name is required");
     }
-
-    std::string engineKey;
-    auto status = EngineToKey(engine, engineKey);
-    if (!status.ok()) { return status; }
+    if (engine != InferenceEngine::VLLM_ASCEND && engine != InferenceEngine::SGLANG) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model offset mapping requires inference.engine=vllm_ascend or sglang");
+    }
 
     const auto* spec = GetModelSpec(ToLower(modelConfig.name));
     if (spec == nullptr) {
@@ -152,18 +176,10 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
                              "model '" + modelConfig.name + "' has no built-in KV layout");
     }
 
-    const auto engineIt = spec->engines.find(engineKey);
-    if (engineIt == spec->engines.end()) {
-        return Status::Error(
-            StatusCode::UNSUPPORTED,
-            "engine '" + engineKey + "' is not supported for model '" + modelConfig.name + "'");
-    }
-
-    status = ValidateEngineCapabilities(engine, modelConfig, engineIt->second);
+    auto status = ValidateEngineSupport(engine, modelConfig, *spec);
     if (!status.ok()) { return status; }
 
-    outSpec = *spec;
-    outEngineSpec = engineIt->second;
+    outSpec = spec;
     return Status::OK();
 }
 
