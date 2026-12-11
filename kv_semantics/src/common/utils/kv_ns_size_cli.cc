@@ -96,7 +96,7 @@ int main(int argc, char** argv)
 
     std::unordered_map<std::uint32_t, kv::NamespaceOffsetMap> offsetMapsByGnsid;
     std::vector<std::pair<std::string, std::size_t>> orderedValueSizes;
-    status = kv::InitModelOffsetMaps(clientConfig, valueSizesByGnsid, offsetMapsByGnsid, "",
+    status = kv::InitModelOffsetMaps(clientConfig, valueSizesByGnsid, offsetMapsByGnsid,
                                      &orderedValueSizes);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";

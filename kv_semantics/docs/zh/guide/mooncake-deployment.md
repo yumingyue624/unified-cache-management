@@ -111,7 +111,7 @@ cmake --build "$MC_BUILD" --target mooncake_master store engine --parallel 8
 
 ## 3. 更新 Python 环境中的 Mooncake 包
 
-以下步骤用于**原地更新已安装 `mooncake-transfer-engine` 的 Python 环境**，将本次编译的 Python 扩展、Mooncake 动态库、`mooncake_master`、三个 KVClient SDK 动态库、`kv_ns_size_tool` 以及模型布局配置 `config/model-configs.json` 安装到同一目录，并通过 `patchelf` 将 `RPATH` 设为 `$ORIGIN`。若第 2 节调整了 Mooncake 构建选项，请参考 Mooncake 文档并按实际编译产物调整下方 `artifacts` 中的 Mooncake 库列表：
+以下步骤用于**原地更新已安装 `mooncake-transfer-engine` 的 Python 环境**，将本次编译的 Python 扩展、Mooncake 动态库、`mooncake_master`、三个 KVClient SDK 动态库、`kv_ns_size_tool` 以及`cal_ns_sizes.sh` 安装到同一目录，并通过 `patchelf` 将 `RPATH` 设为 `$ORIGIN`。若第 2 节调整了 Mooncake 构建选项，请参考 Mooncake 文档并按实际编译产物调整下方 `artifacts` 中的 Mooncake 库列表：
 
 ```bash
 MC_PY_DIR="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("platlib") + "/mooncake")')"
@@ -135,11 +135,9 @@ artifacts=(
 (
   set -e
   for artifact in "${artifacts[@]}"; do test -r "$artifact"; done
-  test -r "$SDK_SRC/config/model-configs.json"
   test -s "$SDK_SRC/scripts/cal_ns_sizes.sh"
-  install -d "$MC_PY_DIR/store" "$MC_PY_DIR/config"
+  install -d "$MC_PY_DIR/store"
   install -m 755 "${artifacts[@]}" "$SDK_SRC/scripts/cal_ns_sizes.sh" "$MC_PY_DIR/"
-  install -m 644 "$SDK_SRC/config/model-configs.json" "$MC_PY_DIR/config/"
   install -m 644 "$MC_SRC/python/mooncake/"{__init__,buffer_pool}.py "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/store/__init__.py" "$MC_PY_DIR/store/"
   for artifact in "${artifacts[@]}"; do
@@ -167,13 +165,10 @@ paths = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitl
 for path in sorted(paths):
     if Path(path).name in names:
         print(path)
-model_cfg = Path(_store.__file__).parent / "config" / "model-configs.json"
-assert model_cfg.is_file(), f"missing {model_cfg}"
-print(model_cfg)
 PY
 ```
 
-输出的 `_store`、`engine`、`libmooncake_store.so`、三个 `libkv_*.so` 以及 `config/model-configs.json` 均应位于 `$MC_PY_DIR` 目录下。
+输出的 `_store`、`engine`、`libmooncake_store.so`、三个 `libkv_*.so` 均应位于 `$MC_PY_DIR` 目录下。
 
 ## 4. 配置 KVClient
 

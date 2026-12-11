@@ -111,7 +111,7 @@ cmake --build "$MC_BUILD" --target mooncake_master store engine --parallel 8
 
 ## 3. Updating Mooncake in the Python Environment
 
-These commands update a Python environment in place where `mooncake-transfer-engine` is already installed. They copy the compiled Python extensions, Mooncake shared libraries, `mooncake_master`, all three KVClient SDK shared libraries, `kv_ns_size_tool`, and `config/model-configs.json` into the Mooncake package directory, setting `RPATH` to `$ORIGIN` so the dynamic loader resolves co-located libraries automatically. If your Mooncake build options differ from Chapter 2, adjust the Mooncake library entries in `artifacts` according to your actual build outputs and the Mooncake documentation:
+These commands update a Python environment in place where `mooncake-transfer-engine` is already installed. They copy the compiled Python extensions, Mooncake shared libraries, `mooncake_master`, all three KVClient SDK shared libraries, `kv_ns_size_tool` and `cal_ns_sizes.sh` into the Mooncake package directory, setting `RPATH` to `$ORIGIN` so the dynamic loader resolves co-located libraries automatically. If your Mooncake build options differ from Chapter 2, adjust the Mooncake library entries in `artifacts` according to your actual build outputs and the Mooncake documentation:
 
 ```bash
 MC_PY_DIR="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("platlib") + "/mooncake")')"
@@ -135,11 +135,9 @@ artifacts=(
 (
   set -e
   for artifact in "${artifacts[@]}"; do test -r "$artifact"; done
-  test -r "$SDK_SRC/config/model-configs.json"
   test -s "$SDK_SRC/scripts/cal_ns_sizes.sh"
-  install -d "$MC_PY_DIR/store" "$MC_PY_DIR/config"
+  install -d "$MC_PY_DIR/store"
   install -m 755 "${artifacts[@]}" "$SDK_SRC/scripts/cal_ns_sizes.sh" "$MC_PY_DIR/"
-  install -m 644 "$SDK_SRC/config/model-configs.json" "$MC_PY_DIR/config/"
   install -m 644 "$MC_SRC/python/mooncake/"{__init__,buffer_pool}.py "$MC_PY_DIR/"
   install -m 644 "$MC_SRC/python/mooncake/store/__init__.py" "$MC_PY_DIR/store/"
   for artifact in "${artifacts[@]}"; do
@@ -167,13 +165,10 @@ paths = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitl
 for path in sorted(paths):
     if Path(path).name in names:
         print(path)
-model_cfg = Path(_store.__file__).parent / "config" / "model-configs.json"
-assert model_cfg.is_file(), f"missing {model_cfg}"
-print(model_cfg)
 PY
 ```
 
-The printed paths for `_store`, `engine`, `libmooncake_store.so`, all three `libkv_*.so` libraries, and `config/model-configs.json` should reside under `$MC_PY_DIR`.
+The printed paths for `_store`, `engine`, `libmooncake_store.so`, and all three `libkv_*.so` libraries should reside under `$MC_PY_DIR`.
 
 ## 4. Configuring KVClient
 

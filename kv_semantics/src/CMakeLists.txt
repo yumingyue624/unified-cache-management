@@ -3,8 +3,7 @@ find_package(Threads REQUIRED)
 add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/json_utils.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec_loader.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
 )
 add_library(kv_layout OBJECT ${KV_LAYOUT_SOURCES})
@@ -15,12 +14,6 @@ target_include_directories(kv_layout
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
-configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
-    ${CMAKE_CURRENT_BINARY_DIR}/../config/model-configs.json
-    COPYONLY
-)
-target_link_libraries(kv_layout PUBLIC ${CMAKE_DL_LIBS})
 set_target_properties(kv_layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(kv_ns_size_tool ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc)
@@ -171,10 +164,6 @@ install(TARGETS kv_client kv_transport LIBRARY DESTINATION ${INSTALL_REL_PATH} C
 install(TARGETS kv_client kv_transport LIBRARY DESTINATION ucm/store/asu COMPONENT ucm)
 install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
 install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ucm/store/asu COMPONENT ucm)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
-        DESTINATION kv_semantics/config COMPONENT ucm)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../config/model-configs.json
-        DESTINATION ucm/store/asu/config COMPONENT ucm)
 install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
         DESTINATION kv_semantics/scripts COMPONENT ucm)
 install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh

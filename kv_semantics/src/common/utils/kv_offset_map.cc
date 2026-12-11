@@ -22,7 +22,6 @@
  * SOFTWARE.
  * */
 #include "kv_offset_map.h"
-
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -34,7 +33,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
-#include "model_spec_loader.h"
+#include "model_spec.h"
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
@@ -661,7 +660,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     }
     if (geom->compressRatios.size() != spec.numHiddenLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "deepseek-v4.1-flash model-configs.json requires compress_ratios "
+                             "deepseek-v4.1-flash built-in model spec requires compress_ratios "
                              "matching num_hidden_layers");
     }
     const std::uint32_t headDim = geom->headDim;
@@ -920,7 +919,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
         geom->compressRatios.size() != spec.numHiddenLayers || geom->kvSourceLayerIds.empty()) {
         return Status::Error(
             StatusCode::INVALID_ARGUMENT,
-            "deepseek-v4.1-flash model-configs.json requires head_dim, index_head_dim, "
+            "deepseek-v4.1-flash built-in model spec requires head_dim, index_head_dim, "
             "compress_ratios, and kv_source_layer_ids");
     }
 
@@ -930,7 +929,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     for (const std::uint32_t layer : geom->kvSourceLayerIds) {
         if (layer >= spec.numHiddenLayers) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "kv_source_layer_id out of range in model-configs.json");
+                                 "kv_source_layer_id out of range in built-in model spec");
         }
         const std::uint32_t r = geom->compressRatios[layer];
         if (r == 0) {
@@ -1045,7 +1044,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const KvModelConfig
         geom->linearLayerIds.empty()) {
         return Status::Error(
             StatusCode::INVALID_ARGUMENT,
-            "hybrid_kda_dsa model-configs.json requires kv_lora_rank, qk_rope_head_dim=0, "
+            "hybrid_kda_dsa built-in model spec requires kv_lora_rank, qk_rope_head_dim=0, "
             "index_head_dim, index_kpool>1, linear_num_heads, linear_head_dim, "
             "linear_conv_kernel_dim>=2, full_attn_layer_ids, and linear_layer_ids");
     }
@@ -1696,8 +1695,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            int offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                           std::vector<NamespaceOffsetMap>* outOrdered,
-                           const std::string& specsFileOverride)
+                           std::vector<NamespaceOffsetMap>* outOrdered)
 {
     if (offsetAlignmentBytes < 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -1707,7 +1705,7 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
     // Layer 1: resolve whitelisted model architecture, geometry, and engine capabilities.
     ModelGeometrySpec spec;
     EngineCapabilitySpec engineSpec;
-    auto status = ResolveModelSpec(engine, modelConfig, spec, engineSpec, specsFileOverride);
+    auto status = ResolveModelSpec(engine, modelConfig, spec, engineSpec);
     if (!status.ok()) { return status; }
 
     // Layer 2: dispatch cleanly by (engine, spec.arch) to reusable C++ expander.
@@ -1730,7 +1728,6 @@ Status InitModelOffsetMaps(
     const KvClientConfig& config,
     std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
     std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
-    const std::string& specsFileOverride,
     std::vector<std::pair<std::string, std::size_t>>* outOrderedValueSizes)
 {
     outOffsetMaps.clear();
@@ -1738,9 +1735,9 @@ Status InitModelOffsetMaps(
     if (!config.modelConfig.Enabled()) { return Status::OK(); }
 
     std::vector<NamespaceOffsetMap> orderedMaps;
-    auto layoutStatus = ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
-                                            config.offsetAlignmentBytes, outOffsetMaps,
-                                            &orderedMaps, specsFileOverride);
+    auto layoutStatus =
+        ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
+                            config.offsetAlignmentBytes, outOffsetMaps, &orderedMaps);
     if (!layoutStatus.ok()) { return layoutStatus; }
 
     for (const auto& nsMap : orderedMaps) {

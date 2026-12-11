@@ -95,12 +95,11 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                        std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
 
-// Full 3-layer pipeline: Layer 1 (model-configs.json) -> Layer 2 (expander) -> Layer 3 (builder).
+// Full 3-layer pipeline: Layer 1 (built-in model spec) -> Layer 2 (expander) -> Layer 3 (builder).
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            int offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                           std::vector<NamespaceOffsetMap>* outOrdered = nullptr,
-                           const std::string& specsFileOverride = "");
+                           std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
 
 // Client Init helper: builds model offset maps, cross-checks and populates valueSizesByGnsid,
 // and auto-registers SGLang's 4096-byte baseKvns warmup passthrough when not overridden.
@@ -110,7 +109,6 @@ Status InitModelOffsetMaps(
     const KvClientConfig& config,
     std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
     std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
-    const std::string& specsFileOverride = "",
     std::vector<std::pair<std::string, std::size_t>>* outOrderedValueSizes = nullptr);
 
 // Stateless per-batch O(1) offset aligner with gnsid caching and non-model warmup passthrough.
