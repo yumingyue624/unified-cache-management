@@ -23,63 +23,73 @@
  * */
 #include "model_spec.h"
 #include <string_view>
-#include <utility>
 #include "config_value.h"
 
 namespace kv {
 namespace {
 
-const ModelGeometrySpec* LookupBuiltInModelSpec(std::string_view name)
+const EngineCapabilitySpec& DirectLinkerCapability()
+{
+    static const EngineCapabilitySpec spec{false, true, {}};
+    return spec;
+}
+
+const ModelGeometrySpec& GlmDsaSpec()
 {
     static const EngineCapabilitySpec glmIndexer{
         true,
         false,
         {0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 66, 70, 74},
     };
-    static const EngineCapabilitySpec directLinker{false, true, {}};
-    static const ModelGeometrySpec glmDsa{
+    static const ModelGeometrySpec spec{
         "dsa",
         78,
         1,
         DsaGeometrySpec{512, 64, 128},
-        {{"vllm_ascend", glmIndexer}, {"sglang", directLinker}},
+        {{"vllm_ascend", glmIndexer}, {"sglang", DirectLinkerCapability()}},
     };
+    return spec;
+}
 
-    static const HybridKdaDsaGeometrySpec glmFlashGeometry{
+const ModelGeometrySpec& GlmFlashSpec()
+{
+    static const HybridKdaDsaGeometrySpec geometry{
         DsaGeometrySpec{512, 0, 128},
-        4, // index K pooling
-        64, // linear attention heads
-        128, // linear head dimension
-        4, // convolution kernel width
+        4,    // index K pooling
+        64,   // linear attention heads
+        128,  // linear head dimension
+        4,    // convolution kernel width
         {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43},
         {0,  1,  2,  4,  5,  6,  8,  9,  10, 12, 13, 14, 16, 17, 18, 20, 21,
-                        22, 24, 25, 26, 28, 29, 30, 32, 33, 34, 36, 37, 38, 40, 41, 42, 44},
+         22, 24, 25, 26, 28, 29, 30, 32, 33, 34, 36, 37, 38, 40, 41, 42, 44},
     };
-    static const ModelGeometrySpec glmFlash{
-        "hybrid_kda_dsa", 45, 1, glmFlashGeometry, {{"vllm_ascend", {}}, {"sglang", {}}},
+    static const ModelGeometrySpec spec{
+        "hybrid_kda_dsa", 45, 1, geometry, {{"vllm_ascend", {}}, {"sglang", {}}},
     };
+    return spec;
+}
 
-    static const Dsv4GeometrySpec deepseekFlashGeometry{
-        512, // KV head dimension
-        128, // index head dimension
+const ModelGeometrySpec& DeepseekV41FlashSpec()
+{
+    static const Dsv4GeometrySpec geometry{
+        512,  // KV head dimension
+        128,  // index head dimension
         {0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-                                  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
-        {2, 8, 14, 20}, // KV source layers
-        20, // candidate source layer
+         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+        {2, 8, 14, 20},  // KV source layers
+        20,              // candidate source layer
     };
-    static const ModelGeometrySpec deepseekFlash{
-        "dsv4", 40, 3, deepseekFlashGeometry, {{"vllm_ascend", {}}, {"sglang", directLinker}},
+    static const ModelGeometrySpec spec{
+        "dsv4", 40, 3, geometry, {{"vllm_ascend", {}}, {"sglang", DirectLinkerCapability()}},
     };
+    return spec;
+}
 
-    static const std::pair<std::string_view, const ModelGeometrySpec*> models[] = {
-        {"glm-5.2",             &glmDsa       },
-        {"glm-5.3",             &glmDsa       },
-        {"glm-5.3-flash",       &glmFlash     },
-        {"deepseek-v4.1-flash", &deepseekFlash},
-    };
-    for (const auto& [modelName, spec] : models) {
-        if (name == modelName) { return spec; }
-    }
+const ModelGeometrySpec* GetModelSpec(std::string_view name)
+{
+    if (name == "glm-5.2" || name == "glm-5.3") { return &GlmDsaSpec(); }
+    if (name == "glm-5.3-flash") { return &GlmFlashSpec(); }
+    if (name == "deepseek-v4.1-flash") { return &DeepseekV41FlashSpec(); }
     return nullptr;
 }
 
@@ -136,7 +146,7 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
     auto status = EngineToKey(engine, engineKey);
     if (!status.ok()) { return status; }
 
-    const auto* spec = LookupBuiltInModelSpec(ToLower(modelConfig.name));
+    const auto* spec = GetModelSpec(ToLower(modelConfig.name));
     if (spec == nullptr) {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "model '" + modelConfig.name + "' has no built-in KV layout");
