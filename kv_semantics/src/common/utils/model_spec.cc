@@ -22,22 +22,14 @@
  * SOFTWARE.
  * */
 #include "model_spec.h"
-#include <algorithm>
-#include <cctype>
 #include <string_view>
 #include <utility>
+#include "config_value.h"
 
 namespace kv {
 namespace {
 
-std::string ToLower(std::string value)
-{
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return value;
-}
-
-const ModelGeometrySpec* FindModelSpec(std::string_view name)
+const ModelGeometrySpec* LookupBuiltInModelSpec(std::string_view name)
 {
     static const EngineCapabilitySpec glmIndexer{
         true,
@@ -144,7 +136,7 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
     auto status = EngineToKey(engine, engineKey);
     if (!status.ok()) { return status; }
 
-    const auto* spec = FindModelSpec(ToLower(modelConfig.name));
+    const auto* spec = LookupBuiltInModelSpec(ToLower(modelConfig.name));
     if (spec == nullptr) {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "model '" + modelConfig.name + "' has no built-in KV layout");

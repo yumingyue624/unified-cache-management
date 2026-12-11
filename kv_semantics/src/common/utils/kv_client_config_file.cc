@@ -22,8 +22,6 @@
  * SOFTWARE.
  * */
 #include "kv_client_config_file.h"
-#include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <string_view>
@@ -51,9 +49,7 @@ bool ParseInteger(std::string_view text, Integer& value)
 
 bool ParseBool(const std::string& text, bool& value)
 {
-    std::string lower = text;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const auto lower = ToLower(text);
     if (lower == "1" || lower == "true") {
         value = true;
         return true;
