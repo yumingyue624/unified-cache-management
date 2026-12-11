@@ -151,13 +151,6 @@ Protocol ParseConfigProtocol(std::string value)
     return Protocol::TCP;
 }
 
-std::string ToLower(std::string value)
-{
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return value;
-}
-
 TransProviderType ParseConfigTransProviderType(std::string value)
 {
     std::transform(value.begin(), value.end(), value.begin(),
