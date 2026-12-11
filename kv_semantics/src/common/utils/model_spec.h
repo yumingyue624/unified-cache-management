@@ -25,22 +25,22 @@
 
 #include <cstdint>
 #include <optional>
-#include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 #include "kv_types.h"
 
 namespace kv {
 
-// Per-engine orthogonal capability flags and layout metadata declared for each built-in model.
-// Presence of an engine entry implies baseline (bulk) support for vllm_ascend; orthogonal
-// capabilities such as layerwise or direct_linker are gated explicitly by boolean flags.
-struct EngineCapabilitySpec {
+// vLLM-Ascend capability and layout metadata for a built-in model.
+struct VllmEngineSpec {
     bool supportsLayerwise{false};
-    bool supportsDirectLinker{false};
     // Explicit physical layer indices owning an active indexer (empty means all layers active).
     std::vector<std::uint32_t> indexerLayerIndices;
+};
+
+// SGLang capability metadata for a built-in model.
+struct SglangEngineSpec {
+    bool supportsDirectLinker{false};
 };
 
 // Geometry for pure DSA / MLA models (e.g. GLM-5.2, GLM-5.3).
@@ -51,6 +51,7 @@ struct DsaGeometrySpec {
 };
 
 // Geometry for hybrid KDA linear + NoPE DSA models (e.g. GLM-5.3-Flash).
+// All hidden layers not listed in fullAttnLayerIds are linear KDA layers.
 struct HybridKdaDsaGeometrySpec {
     DsaGeometrySpec dsa;
     std::uint32_t indexKpool{1};
@@ -58,32 +59,36 @@ struct HybridKdaDsaGeometrySpec {
     std::uint32_t linearHeadDim{0};
     std::uint32_t linearConvKernelDim{0};
     std::vector<std::uint32_t> fullAttnLayerIds;
-    std::vector<std::uint32_t> linearLayerIds;
+};
+
+// Compressed KV source layer descriptor for DeepSeek-V4 models.
+struct Dsv4KvSourceSpec {
+    std::uint32_t layerId{0};
+    std::uint32_t compressRatio{1};
+    bool hasFoldedCandidate{false};
 };
 
 // Geometry for DeepSeek-V4 multi-ratio compressed + SWA models (e.g. DeepSeek-V4.1-Flash).
 struct Dsv4GeometrySpec {
     std::uint32_t headDim{0};
     std::uint32_t indexHeadDim{0};
-    std::vector<std::uint32_t> compressRatios;
-    std::vector<std::uint32_t> kvSourceLayerIds;
-    std::optional<std::uint32_t> candidateSourceLayerId;
+    std::vector<Dsv4KvSourceSpec> kvSources;
 };
 
 using ArchGeometrySpec = std::variant<DsaGeometrySpec, HybridKdaDsaGeometrySpec, Dsv4GeometrySpec>;
 
-// Pure declarative model architecture, geometry, and supported engines (Layer 1).
+// Pure declarative model geometry and supported inference engines (Layer 1).
 struct ModelGeometrySpec {
-    std::string arch;  // Explicit KV architecture family: "dsa" / "hybrid_kda_dsa" / "dsv4"
     std::uint32_t numHiddenLayers{0};
     std::uint32_t numNextnPredictLayers{0};
     ArchGeometrySpec geometry;
-    std::unordered_map<std::string, EngineCapabilitySpec> engines;
+    std::optional<VllmEngineSpec> vllm;
+    std::optional<SglangEngineSpec> sglang;
 };
 
-// Resolves a whitelisted model and validates orthogonal engine capabilities.
+// Resolves a built-in model spec and validates requested engine capabilities.
 // Returns StatusCode::UNSUPPORTED when the model, engine, or requested capability is unsupported.
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        ModelGeometrySpec& outSpec, EngineCapabilitySpec& outEngineSpec);
+                        const ModelGeometrySpec*& outSpec);
 
 }  // namespace kv
