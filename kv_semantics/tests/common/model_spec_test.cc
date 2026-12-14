@@ -140,6 +140,7 @@ TEST(ModelConfigTest, SharedConfigReaderParsesLayoutAndForwardsRuntimeFields)
 
 TEST(ModelConfigTest, ReadsVllmOptionsBeforeEngineAndResolvesModel)
 {
+    EXPECT_EQ(KvModelConfig{}.vllm.deviceType, "a5");
     const std::string path = "kv-model-vllm.conf";
     {
         std::ofstream file(path);
@@ -150,7 +151,7 @@ TEST(ModelConfigTest, ReadsVllmOptionsBeforeEngineAndResolvesModel)
              << "model.indexer_kv_dtype = bf16\n"
              << "model.tp_size = 8\n"
              << "model.use_layerwise = false\n"
-             << "model.vllm.device_type = a5\n"
+             << "model.vllm.device_type = a2\n"
              << "model.mtp_layers = 1\n"
              << "model.vllm.num_speculative_tokens = 2\n"
              << "model.vllm.mamba_cache_dtype = float32\n"
@@ -167,7 +168,7 @@ TEST(ModelConfigTest, ReadsVllmOptionsBeforeEngineAndResolvesModel)
     EXPECT_EQ(model.indexerKvDtype, "bf16");
     EXPECT_EQ(model.tpSize, 8U);
     EXPECT_FALSE(model.useLayerwise);
-    EXPECT_EQ(model.vllm.deviceType, "a5");
+    EXPECT_EQ(model.vllm.deviceType, "a2");
     EXPECT_EQ(model.mtpLayers, 1U);
     EXPECT_EQ(model.vllm.numSpeculativeTokens, 2U);
     EXPECT_EQ(model.vllm.mambaCacheDtype, "float32");
