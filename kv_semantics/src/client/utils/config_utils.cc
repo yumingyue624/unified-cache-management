@@ -27,7 +27,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include "model_config_parser.h"
+#include "model_spec.h"
 #include "logger.h"
 #include "parser_common.h"
 #include "status_utils.h"

@@ -34,7 +34,7 @@
 #include <vector>
 #include "key_resolver.h"
 #include "kv_types.h"
-#include "model_config_parser.h"
+#include "model_spec.h"
 #include "task/task_manager.h"
 
 namespace kv::test {

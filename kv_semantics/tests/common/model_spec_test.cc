@@ -25,7 +25,6 @@
 #include <cstdio>
 #include <fstream>
 #include <gtest/gtest.h>
-#include "model_config_parser.h"
 
 namespace kv {
 namespace {
