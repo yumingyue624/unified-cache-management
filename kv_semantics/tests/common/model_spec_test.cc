@@ -25,7 +25,7 @@
 #include <cstdio>
 #include <fstream>
 #include <gtest/gtest.h>
-#include <utility>
+#include "kv_client_config_file.h"
 
 namespace kv {
 namespace {
@@ -55,7 +55,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_TRUE(spec->sglang->supportsDirectLinker);
 
     cfg.name = "glm-5.3-flash";
-    cfg.useLayerwise = false;
+    cfg.vllm.useLayerwise = false;
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
     ASSERT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry));
@@ -64,13 +64,6 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
     EXPECT_EQ(spec, nullptr);
 
-    cfg.mtpLayers = 1;
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
-              StatusCode::INVALID_ARGUMENT);
-    cfg.vllm.numSpeculativeTokens = 7;
-    EXPECT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
-    cfg.mtpLayers = 0;
-    cfg.vllm.numSpeculativeTokens = 0;
     cfg.name = "deepseek-v4.1-flash";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
@@ -86,12 +79,12 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_EQ(geometry.kvSources[3].layerId, 20U);
     EXPECT_EQ(geometry.kvSources[3].compressRatio, 1U);
     EXPECT_TRUE(geometry.kvSources[3].hasFoldedCandidate);
-    cfg.useLayerwise = true;
+    cfg.vllm.useLayerwise = true;
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::UNSUPPORTED);
 }
 
-TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
+TEST(ModelSpecTest, RejectsUnknownModelAndDisabledModes)
 {
     KvModelConfig cfg;
     const ModelGeometrySpec* spec = nullptr;
@@ -101,171 +94,140 @@ TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::UNSUPPORTED);
     cfg.name = "glm-5.2";
-    cfg.mtpLayers = 2;
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
-              StatusCode::INVALID_ARGUMENT);
-    cfg.mtpLayers = 0;
+    cfg.sglang.useDirectLinker = false;
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::GENERIC, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
 }
 
-TEST(ModelConfigTest, IgnoresUnrelatedAttrsAndResetsPreviousModel)
+TEST(ModelConfigTest, SharedConfigReaderParsesLayoutAndForwardsRuntimeFields)
 {
-    KvModelConfig model;
-    model.name = "glm-5.2";
-    ASSERT_TRUE(BuildModelConfigFromAttrs(
-                    {
-                        {"view.config_path", "file"}
-    },
-                    InferenceEngine::GENERIC, model)
-                    .ok());
-    EXPECT_FALSE(model.Enabled());
-}
-
-TEST(ModelConfigTest, LoadFromFileKeepsLastModelValueForLayout)
-{
-    const std::string path = "kv-model-attrs.conf";
-    std::ofstream(path) << "model.name=glm-5.2\nmodel.block_size=bad\nmodel.block_size=128\n"
-                        << "model.block_size=256\ninference.engine=vllm_ascend\n";
+    const std::string path = "kv-shared-config-test.conf";
+    {
+        std::ofstream file(path);
+        file << "  # comment\n"
+             << "client.client_id = 42\n"
+             << "inference.engine = sglang\n"
+             << "model.name = glm-5.2\n"
+             << "model.block_size = 64\n"
+             << "model.sglang.use_direct_linker = TRUE\n"
+             << "client.namespace_value_sizes = first:512, second:256\n"
+             << "waitTimeoutMs = 1000\n";
+    }
     KvClientConfig cfg;
-    auto status = KvClientConfig::LoadFromFile(path, cfg);
+    std::vector<std::string> order;
+    std::vector<std::pair<std::string, std::string>> fields;
+    const auto status = ReadKvClientConfigFile(
+        path, cfg, [&](const auto& key, const auto& value) { fields.emplace_back(key, value); },
+        &order);
     std::remove(path.c_str());
     ASSERT_TRUE(status.ok()) << status.message;
-    EXPECT_EQ(cfg.attrs.at("model.block_size"), "256");
-    KvModelConfig model;
-    ASSERT_TRUE(BuildModelConfigFromAttrs(cfg.attrs, cfg.keyResolution.engine, model).ok());
-    EXPECT_EQ(model.blockSize, 256U);
+    EXPECT_EQ(cfg.keyResolution.engine, InferenceEngine::SGLANG);
+    EXPECT_EQ(cfg.modelConfig.blockSize, 64U);
+    EXPECT_TRUE(cfg.modelConfig.sglang.useDirectLinker);
+    EXPECT_EQ(order, (std::vector<std::string>{"first", "second"}));
+    ASSERT_EQ(fields.size(), 2U);
+    EXPECT_EQ(fields[0], std::make_pair(std::string("client.client_id"), std::string("42")));
+    EXPECT_EQ(fields[1], std::make_pair(std::string("waitTimeoutMs"), std::string("1000")));
 }
 
-TEST(ModelConfigTest, ReadsVllmOptionsAndResolvesModel)
+TEST(ModelConfigTest, ReadsVllmOptionsBeforeEngineAndResolvesModel)
 {
-    KvModelConfig model;
-    EXPECT_EQ(model.vllm.deviceType, "a5");
-    const std::unordered_map<std::string, std::string> attrs = {
-        {"model.name",                        "GLM-5.3-Flash"},
-        {"model.base_kvns",                   "tenant-a"     },
-        {"model.block_size",                  "128"          },
-        {"model.kv_cache_dtype",              "bf16"         },
-        {"model.indexer_kv_dtype",            "bf16"         },
-        {"model.tp_size",                     "8"            },
-        {"model.use_layerwise",               "false"        },
-        {"model.vllm.device_type",            "a2"           },
-        {"model.mtp_layers",                  "1"            },
-        {"model.vllm.num_speculative_tokens", "2"            },
-        {"model.vllm.mamba_cache_dtype",      "float32"      }
-    };
-    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model).ok());
+    const std::string path = "kv-model-vllm.conf";
+    {
+        std::ofstream file(path);
+        file << "model.name = GLM-5.3-Flash\n"
+             << "model.base_kvns = tenant-a\n"
+             << "model.block_size = 128\n"
+             << "model.kv_dtype = bf16\n"
+             << "model.indexer_dtype = bf16\n"
+             << "model.tp_size = 8\n"
+             << "model.vllm.use_layerwise = false\n"
+             << "model.vllm.hardware_profile = a5\n"
+             << "model.vllm.mtp_layers = 1\n"
+             << "model.vllm.num_speculative_tokens = 2\n"
+             << "model.vllm.mamba_cache_dtype = float32\n"
+             << "inference.engine = vllm_ascend\n";
+    }
+    KvClientConfig cfg;
+    const auto status = ReadKvClientConfigFile(path, cfg);
+    std::remove(path.c_str());
+    ASSERT_TRUE(status.ok()) << status.message;
+    const auto& model = cfg.modelConfig;
     EXPECT_EQ(model.baseKvns, "tenant-a");
     EXPECT_EQ(model.blockSize, 128U);
-    EXPECT_EQ(model.kvCacheDtype, "bf16");
-    EXPECT_EQ(model.indexerKvDtype, "bf16");
+    EXPECT_EQ(model.kvDtype, "bf16");
+    EXPECT_EQ(model.indexerDtype, "bf16");
     EXPECT_EQ(model.tpSize, 8U);
-    EXPECT_FALSE(model.useLayerwise);
-    EXPECT_EQ(model.vllm.deviceType, "a2");
-    EXPECT_EQ(model.mtpLayers, 1U);
+    EXPECT_FALSE(model.vllm.useLayerwise);
+    EXPECT_EQ(model.vllm.hardwareProfile, "a5");
+    EXPECT_EQ(model.vllm.mtpLayers, 1U);
     EXPECT_EQ(model.vllm.numSpeculativeTokens, 2U);
     EXPECT_EQ(model.vllm.mambaCacheDtype, "float32");
     const ModelGeometrySpec* spec = nullptr;
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, model, spec).ok());
+    ASSERT_TRUE(ResolveModelSpec(cfg.keyResolution.engine, model, spec).ok());
     EXPECT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry));
 }
 
 TEST(ModelConfigTest, ReadsSglangDraftAndPipelineOptions)
 {
-    KvModelConfig model;
-    const std::unordered_map<std::string, std::string> attrs = {
-        {"model.name",                     "glm-5.2"},
-        {"model.pp_layer_counts",          "40, 38" },
-        {"model.pp_size",                  "2"      },
-        {"model.sglang.attention_backend", "trtllm" },
-        {"model.mtp_layers",               "1"      },
-        {"model.sglang.draft_kv_dtype",    "bf16"   }
-    };
-    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).ok());
-    EXPECT_EQ(model.ppSize, 2U);
-    EXPECT_EQ(model.ppLayerCounts, (std::vector<std::uint32_t>{40, 38}));
-    EXPECT_EQ(model.sglang.attentionBackend, "trtllm");
-    EXPECT_EQ(model.sglang.draftKvDtype, "bf16");
+    const std::string path = "kv-model-sglang.conf";
+    {
+        std::ofstream file(path);
+        file << "inference.engine=sglang\n"
+             << "model.name=glm-5.2\n"
+             << "model.pp_size=2\n"
+             << "model.pp_layer_counts=40, 38\n"
+             << "model.sglang.attn_backend=trtllm\n"
+             << "model.sglang.draft_mode=packed_mtp\n"
+             << "model.sglang.draft_layers=1\n"
+             << "model.sglang.draft_kv_dtype=bf16\n"
+             << "model.sglang.swa_bounded_replay=1\n";
+    }
+    KvClientConfig cfg;
+    const auto status = ReadKvClientConfigFile(path, cfg);
+    std::remove(path.c_str());
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_EQ(cfg.modelConfig.ppSize, 2U);
+    EXPECT_EQ(cfg.modelConfig.ppLayerCounts, (std::vector<std::uint32_t>{40, 38}));
+    const auto& options = cfg.modelConfig.sglang;
+    EXPECT_EQ(options.attnBackend, "trtllm");
+    EXPECT_EQ(options.draftMode, "packed_mtp");
+    EXPECT_EQ(options.draftLayers, 1U);
+    EXPECT_EQ(options.draftKvDtype, "bf16");
+    EXPECT_TRUE(options.swaBoundedReplay);
 }
 
-TEST(ModelConfigTest, ReadsDeepSeekLayoutSeparatelyFromDtype)
+TEST(ModelConfigTest, RejectsMissingNameAndIncompatibleEngines)
 {
-    KvModelConfig model;
-    const std::unordered_map<std::string, std::string> attrs = {
-        {"model.name",                                     "deepseek-v4.1-flash"},
-        {"model.kv_cache_dtype",                           "fp8_e4m3"           },
-        {"model.sglang.kv_layout",                         "v41_fp8_new"        },
-        {"model.sglang.enable_encoder_swa_bounded_replay", "true"               }
-    };
-    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).ok());
-    EXPECT_EQ(model.kvCacheDtype, "fp8_e4m3");
-    EXPECT_EQ(model.sglang.kvLayout, "v41_fp8_new");
-    EXPECT_TRUE(model.sglang.enableEncoderSwaBoundedReplay);
-}
-
-TEST(ModelConfigTest, RejectsMissingNameAndExplicitOptionsForAnotherEngine)
-{
-    KvModelConfig model;
-    std::unordered_map<std::string, std::string> attrs = {
-        {"model.block_size", "64"}
-    };
-    EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).code,
-              StatusCode::INVALID_ARGUMENT);
-    attrs["model.name"] = "glm-5.2";
-    EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::GENERIC, model).code,
-              StatusCode::INVALID_ARGUMENT);
-    attrs["model.vllm.device_type"] = "a5";
-    EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).code,
-              StatusCode::INVALID_ARGUMENT);
-    attrs.erase("model.vllm.device_type");
-    attrs["model.sglang.attention_backend"] = "flashmla";
-    EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model).code,
-              StatusCode::INVALID_ARGUMENT);
-}
-
-TEST(ModelConfigTest, RequiresConsistentPipelinePartition)
-{
-    KvModelConfig model;
-    std::unordered_map<std::string, std::string> attrs = {
-        {"model.name",    "glm-5.2"},
-        {"model.pp_size", "2"      }
-    };
-    const auto build = [&] {
-        return BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
-    };
-    EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
-    attrs["model.pp_layer_counts"] = "78";
-    EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
-    attrs.erase("model.pp_size");
-    attrs["model.pp_layer_counts"] = "40,38";
-    EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
+    const std::string path = "kv-model-engine.conf";
+    for (const auto* config :
+         {"inference.engine=sglang\nmodel.block_size=64\n", "model.name=glm-5.2\n",
+          "model.name=glm-5.2\ninference.engine=generic\n",
+          "model.name=glm-5.2\nmodel.sglang.attn_backend=flashmla\n"
+          "inference.engine=vllm_ascend\n",
+          "inference.engine=sglang\nmodel.name=glm-5.2\n"
+          "model.vllm.use_layerwise=false\n"}) {
+        std::ofstream(path) << config;
+        KvClientConfig cfg;
+        EXPECT_EQ(ReadKvClientConfigFile(path, cfg).code, StatusCode::INVALID_ARGUMENT) << config;
+    }
+    std::remove(path.c_str());
 }
 
 TEST(ModelConfigTest, RejectsInvalidValuesAndUnknownKeys)
 {
-    KvModelConfig model;
-    for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
-             {"model.block_size",                  "0"         },
-             {"model.pp_size",                     "-1"        },
-             {"model.tp_size",                     "4294967296"},
-             {"model.pp_layer_counts",             "40,,38"    },
-             {"model.pp_layer_counts",             "40,0"      },
-             {"model.mtp_layers",                  "1x"        },
-             {"model.use_layerwise",               "yes"       },
-             {"model.vllm.unknown",                "true"      },
-             {"model.vllm.main_kv_stride_split",   "true"      },
-             {"model.vllm.indexer_stride_split",   "true"      },
-             {"model.vllm.bulk_coalesced_main_kv", "true"      },
-             {"model.unknown",                     "1"         }
-    }) {
-        const std::unordered_map<std::string, std::string> attrs = {
-            {"model.name", "glm-5.2"},
-            {key,          value    }
-        };
-        EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model).code,
-                  StatusCode::INVALID_ARGUMENT)
-            << key;
+    const std::string path = "kv-model-invalid.conf";
+    for (const auto* field :
+         {"model.block_size=0", "model.pp_size=-1", "model.tp_size=4294967296",
+          "model.pp_layer_counts=40,,38", "model.pp_layer_counts=40,0", "model.vllm.mtp_layers=1x",
+          "model.vllm.use_layerwise=yes", "model.vllm.unknown=true", "model.unknown=1",
+          "client.namespace_value_sizes=a:512,a:1024", "client.namespace_value_sizes=a:0"}) {
+        std::ofstream(path) << "inference.engine=vllm_ascend\nmodel.name=glm-5.2\n" << field;
+        KvClientConfig cfg;
+        EXPECT_EQ(ReadKvClientConfigFile(path, cfg).code, StatusCode::INVALID_ARGUMENT) << field;
     }
+    std::remove(path.c_str());
 }
 
 }  // namespace

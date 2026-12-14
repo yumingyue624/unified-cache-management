@@ -25,7 +25,7 @@
 #include <charconv>
 #include <fstream>
 #include <string_view>
-#include "config_value.h"
+#include "parser_common.h"
 
 namespace kv {
 namespace {

@@ -30,8 +30,8 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
-#include "config_value.h"
 #include "model_spec.h"
+#include "parser_common.h"
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 

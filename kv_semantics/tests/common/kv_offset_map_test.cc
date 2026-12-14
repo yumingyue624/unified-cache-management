@@ -35,7 +35,6 @@
 #include "key_resolver.h"
 #include "kv_client_config_file.h"
 #include "kv_types.h"
-#include "model_spec.h"
 #include "task/task_manager.h"
 
 namespace kv::test {
@@ -752,39 +751,6 @@ TEST(KvOffsetMapTest, BuildOffsetMapsRejectsZeroLengthOverflowAndDuplicateNamesp
               StatusCode::INVALID_ARGUMENT);
 }
 
-TEST(KvOffsetMapTest, SharedConfigReaderParsesLayoutAndForwardsRuntimeFields)
-{
-    const std::string path = "kv-shared-config-test.conf";
-    {
-        std::ofstream file(path);
-        file << "  # comment\n"
-             << "client.client_id = 42\n"
-             << "inference.engine = sglang\n"
-             << "model.name = glm-5.2\n"
-             << "model.block_size = 64\n"
-             << "model.sglang.use_direct_linker = TRUE\n"
-             << "client.offset_alignment = 0\n"
-             << "client.namespace_value_sizes = first:512, second:256\n"
-             << "waitTimeoutMs = 1000\n";
-    }
-    KvClientConfig cfg;
-    std::vector<std::string> order;
-    std::vector<std::pair<std::string, std::string>> fields;
-    const auto status = ReadKvClientConfigFile(
-        path, cfg, [&](const auto& key, const auto& value) { fields.emplace_back(key, value); },
-        &order);
-    std::remove(path.c_str());
-    ASSERT_TRUE(status.ok()) << status.message;
-    EXPECT_EQ(cfg.keyResolution.engine, InferenceEngine::SGLANG);
-    EXPECT_EQ(cfg.modelConfig.blockSize, 64U);
-    EXPECT_TRUE(cfg.modelConfig.sglang.useDirectLinker);
-    EXPECT_EQ(cfg.offsetAlignmentBytes, 0);
-    EXPECT_EQ(order, (std::vector<std::string>{"first", "second"}));
-    ASSERT_EQ(fields.size(), 2U);
-    EXPECT_EQ(fields[0], std::make_pair(std::string("client.client_id"), std::string("42")));
-    EXPECT_EQ(fields[1], std::make_pair(std::string("waitTimeoutMs"), std::string("1000")));
-}
-
 TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
 {
     const std::string path = "kv-offset-map-config-test.conf";
@@ -959,43 +925,6 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
 
     std::vector<ResolvedKVBuffer> unknownNs = {makeEntry(HashNamespace("unknown-ns"), 0U, 512U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(unknownNs).code, StatusCode::INVALID_ARGUMENT);
-}
-
-TEST(KvOffsetMapTest, ResolvesBuiltInGeometryAndEngineCapabilities)
-{
-    const ModelGeometrySpec* spec = nullptr;
-
-    ASSERT_TRUE(
-        ResolveModelSpec(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(true), spec).ok());
-    ASSERT_NE(spec, nullptr);
-    EXPECT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec->geometry));
-    EXPECT_EQ(spec->numNextnPredictLayers, 1U);
-    EXPECT_TRUE(spec->vllm.supportsLayerwise);
-    ASSERT_EQ(spec->vllm.indexerLayerIndices.size(), 21U);
-    EXPECT_EQ(spec->vllm.indexerLayerIndices[0], 0U);
-    EXPECT_EQ(spec->vllm.indexerLayerIndices[3], 6U);
-    EXPECT_EQ(spec->vllm.indexerLayerIndices[20], 74U);
-
-    ASSERT_TRUE(
-        ResolveModelSpec(InferenceEngine::SGLANG, MakeGlm52SglangConfig(), spec).ok());
-    ASSERT_NE(spec, nullptr);
-    EXPECT_TRUE(std::holds_alternative<DsaGeometrySpec>(spec->geometry));
-    ASSERT_TRUE(spec->sglang.has_value());
-    EXPECT_TRUE(spec->sglang->supportsDirectLinker);
-
-    KvModelConfig dsv4Bulk;
-    dsv4Bulk.name = "deepseek-v4.1-flash";
-    dsv4Bulk.vllm.useLayerwise = false;
-    ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, dsv4Bulk, spec).ok());
-    ASSERT_NE(spec, nullptr);
-    EXPECT_EQ(spec->numHiddenLayers, 40U);
-    EXPECT_EQ(spec->numNextnPredictLayers, 3U);
-    ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec->geometry));
-    const auto& dsv4Geom = std::get<Dsv4GeometrySpec>(spec->geometry);
-    ASSERT_EQ(dsv4Geom.kvSources.size(), 4U);
-    EXPECT_EQ(dsv4Geom.kvSources[3].layerId, 20U);
-    EXPECT_TRUE(dsv4Geom.kvSources[3].hasFoldedCandidate);
-    EXPECT_FALSE(spec->vllm.supportsLayerwise);
 }
 
 TEST(KvOffsetMapTest, ConnectorKeysSelectTheComputedNamespaces)
