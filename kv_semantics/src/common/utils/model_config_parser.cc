@@ -21,7 +21,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  * */
-#include "model_config_parser.h"
+#include "model_spec.h"
 #include <fstream>
 #include <string_view>
 #include "parser_common.h"
