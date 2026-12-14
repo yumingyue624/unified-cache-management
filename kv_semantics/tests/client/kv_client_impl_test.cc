@@ -987,6 +987,7 @@ TEST(KvClientImplTest, Offsets_OrderedRangesKeepIndependentReadAndWriteCursors)
     auto client = CreateKvClient(MakeFactory(state));
     auto config = MakeConfig({10});
     config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+    config.offsetAlignmentBytes = 512;
     config.namespaceValueSizes.emplace("cache_group0_pp0", 640);
     ASSERT_TRUE(client->Init(config).ok());
 
