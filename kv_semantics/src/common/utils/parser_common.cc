@@ -141,6 +141,20 @@ std::string GetEndpointAttr(const NodeEndpoint* endpoint, std::initializer_list<
     return endpoint == nullptr ? std::string{} : GetAttr(endpoint->attrs, names);
 }
 
+bool TryParseConfigBool(const std::string& text, bool& value)
+{
+    const auto lower = ToLower(text);
+    if (lower == "1" || lower == "true") {
+        value = true;
+        return true;
+    }
+    if (lower == "0" || lower == "false") {
+        value = false;
+        return true;
+    }
+    return false;
+}
+
 Protocol ParseConfigProtocol(std::string value)
 {
     std::transform(value.begin(), value.end(), value.begin(),

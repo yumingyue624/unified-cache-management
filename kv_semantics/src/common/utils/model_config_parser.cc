@@ -22,7 +22,6 @@
  * SOFTWARE.
  * */
 #include "model_config_parser.h"
-#include <charconv>
 #include <fstream>
 #include <string_view>
 #include "parser_common.h"
@@ -36,29 +35,6 @@ struct ModelConfigParseTracker {
     bool anyVllmKey{false};
     bool anySglangKey{false};
 };
-
-template <typename Integer>
-bool ParseInteger(std::string_view text, Integer& value)
-{
-    if (text.empty()) { return false; }
-    const auto* end = text.data() + text.size();
-    const auto [rest, error] = std::from_chars(text.data(), end, value);
-    return error == std::errc{} && rest == end;
-}
-
-bool ParseBool(const std::string& text, bool& value)
-{
-    const auto lower = ToLower(text);
-    if (lower == "1" || lower == "true") {
-        value = true;
-        return true;
-    }
-    if (lower == "0" || lower == "false") {
-        value = false;
-        return true;
-    }
-    return false;
-}
 
 Status TryParseModelConfigKey(std::string_view key, const std::string& val,
                               KvModelConfig& modelConfig, ModelConfigParseTracker& tracker,
@@ -91,7 +67,7 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.block_size") {
-        if (!ParseInteger(val, modelConfig.blockSize) || modelConfig.blockSize == 0) {
+        if (!TryParseConfigInteger(val, modelConfig.blockSize) || modelConfig.blockSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.block_size: " + val);
         }
         return Status::OK();
@@ -105,7 +81,7 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.pp_size") {
-        if (!ParseInteger(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
+        if (!TryParseConfigInteger(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.pp_size: " + val);
         }
         return Status::OK();
@@ -119,7 +95,7 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
             const std::string token = TrimConfigValue(
                 comma == std::string::npos ? val.substr(start) : val.substr(start, comma - start));
             std::uint32_t layers = 0;
-            if (!ParseInteger(token, layers) || layers == 0) {
+            if (!TryParseConfigInteger(token, layers) || layers == 0) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid model.pp_layer_counts entry: " + token);
             }
@@ -130,20 +106,20 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.tp_size") {
-        if (!ParseInteger(val, modelConfig.tpSize) || modelConfig.tpSize == 0) {
+        if (!TryParseConfigInteger(val, modelConfig.tpSize) || modelConfig.tpSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.tp_size: " + val);
         }
         return Status::OK();
     }
 
     if (key == "model.mtp_layers") {
-        if (!ParseInteger(val, modelConfig.mtpLayers)) {
+        if (!TryParseConfigInteger(val, modelConfig.mtpLayers)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.mtp_layers: " + val);
         }
         return Status::OK();
     }
     if (key == "model.use_layerwise") {
-        if (!ParseBool(val, modelConfig.useLayerwise)) {
+        if (!TryParseConfigBool(val, modelConfig.useLayerwise)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.use_layerwise: " + val);
         }
@@ -156,7 +132,7 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.vllm.num_speculative_tokens") {
-        if (!ParseInteger(val, modelConfig.vllm.numSpeculativeTokens)) {
+        if (!TryParseConfigInteger(val, modelConfig.vllm.numSpeculativeTokens)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.num_speculative_tokens: " + val);
         }
@@ -167,7 +143,7 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.vllm.layerwise_max_transfer_bytes") {
-        if (!ParseInteger(val, modelConfig.vllm.layerwiseMaxTransferBytes)) {
+        if (!TryParseConfigInteger(val, modelConfig.vllm.layerwiseMaxTransferBytes)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.vllm.layerwise_max_transfer_bytes: " + val);
         }
@@ -187,7 +163,7 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.sglang.enable_encoder_swa_bounded_replay") {
-        if (!ParseBool(val, modelConfig.sglang.enableEncoderSwaBoundedReplay)) {
+        if (!TryParseConfigBool(val, modelConfig.sglang.enableEncoderSwaBoundedReplay)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "invalid model.sglang.enable_encoder_swa_bounded_replay: " + val);
         }
@@ -240,7 +216,7 @@ Status ParseNamespaceValueSizes(const std::string& value,
                                             ? std::string{}
                                             : TrimConfigValue(entry.substr(colon + 1));
             std::size_t bytes = 0;
-            if (namespaceName.empty() || !ParseInteger(sizeStr, bytes) || bytes == 0) {
+            if (namespaceName.empty() || !TryParseConfigInteger(sizeStr, bytes) || bytes == 0) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid namespace size: " + entry);
             }
