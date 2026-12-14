@@ -80,10 +80,10 @@ ModelGeometrySpec BuildDeepseekV41FlashSpec()
     geom.headDim = 512;
     geom.indexHeadDim = 128;
     geom.kvSources = {
-        {2, 2, false},
-        {8, 2, false},
+        {2,  2, false},
+        {8,  2, false},
         {14, 2, false},
-        {20, 1, true},
+        {20, 1, true },
     };
     spec.geometry = std::move(geom);
 
@@ -144,11 +144,6 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
                 StatusCode::UNSUPPORTED,
                 "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
         }
-        if (!modelConfig.sglang.useDirectLinker) {
-            return Status::Error(StatusCode::UNSUPPORTED,
-                                 "sglang model offset mapping currently requires "
-                                 "model.sglang.use_direct_linker=true");
-        }
         if (!spec->sglang->supportsDirectLinker) {
             return Status::Error(
                 StatusCode::UNSUPPORTED,
@@ -156,6 +151,19 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
         }
     }
 
+    if (modelConfig.mtpLayers > spec->numNextnPredictLayers) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.mtp_layers exceeds model num_nextn_predict_layers");
+    }
+    if (!modelConfig.sglang.draftKvDtype.empty() && modelConfig.mtpLayers == 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.sglang.draft_kv_dtype requires model.mtp_layers > 0");
+    }
+    if (!modelConfig.sglang.kvLayout.empty() &&
+        !std::holds_alternative<Dsv4GeometrySpec>(spec->geometry)) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.sglang.kv_layout is only supported for DeepSeek-V4.1-Flash");
+    }
     outSpec = spec;
     return Status::OK();
 }
