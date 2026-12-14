@@ -188,6 +188,7 @@ TEST(ModelConfigTest, ReadsSglangDraftAndPipelineOptions)
              << "model.name=glm-5.2\n"
              << "model.use_layerwise=false\n"
              << "model.pp_layer_counts=40, 38\n"
+             << "model.pp_size=2\n"
              << "model.sglang.attention_backend=trtllm\n"
              << "model.mtp_layers=1\n"
              << "model.sglang.draft_kv_dtype=bf16\n";
@@ -241,9 +242,11 @@ TEST(ModelConfigTest, RejectsInvalidValuesAndUnknownKeys)
 {
     const std::string path = "kv-model-invalid.conf";
     for (const auto* field :
-         {"model.block_size=0", "model.pp_size=-1", "model.pp_layer_counts=40,38\nmodel.pp_size=1",
-          "model.tp_size=4294967296", "model.pp_layer_counts=40,,38", "model.pp_layer_counts=40,0",
-          "model.mtp_layers=1x", "model.use_layerwise=yes", "model.vllm.unknown=true",
+         {"model.block_size=0", "model.pp_size=-1", "model.pp_size=2",
+          "model.pp_layer_counts=40,38", "model.pp_size=2\nmodel.pp_layer_counts=78",
+          "model.pp_layer_counts=40,38\nmodel.pp_size=1", "model.tp_size=4294967296",
+          "model.pp_layer_counts=40,,38", "model.pp_layer_counts=40,0", "model.mtp_layers=1x",
+          "model.use_layerwise=yes", "model.vllm.unknown=true",
           "model.vllm.main_kv_stride_split=true", "model.vllm.indexer_stride_split=true",
           "model.vllm.bulk_coalesced_main_kv=true", "model.unknown=1",
           "client.namespace_value_sizes=a:512,a:1024", "client.namespace_value_sizes=a:0"}) {

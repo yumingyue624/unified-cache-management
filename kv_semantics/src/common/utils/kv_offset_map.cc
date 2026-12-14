@@ -77,7 +77,7 @@ struct LayerRange {
 };
 
 Status SplitLayersByPp(std::uint32_t totalLayers, std::uint32_t ppSize,
-                       const std::vector<std::uint32_t>& ppLayerCounts, InferenceEngine engine,
+                       const std::vector<std::uint32_t>& ppLayerCounts,
                        std::vector<LayerRange>& outRanges)
 {
     if (ppSize == 0 || ppSize > totalLayers) {
@@ -87,51 +87,32 @@ Status SplitLayersByPp(std::uint32_t totalLayers, std::uint32_t ppSize,
     outRanges.clear();
     outRanges.reserve(ppSize);
 
-    if (!ppLayerCounts.empty()) {
-        if (ppLayerCounts.size() != ppSize) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "model.pp_layer_counts length must match model.pp_size");
-        }
-        std::uint64_t sum = 0;
-        std::uint32_t cursor = 0;
-        for (const std::uint32_t count : ppLayerCounts) {
-            if (count == 0) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "model.pp_layer_counts entries must be > 0");
-            }
-            sum += count;
-            if (sum > totalLayers) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "sum(model.pp_layer_counts) exceeds num_hidden_layers");
-            }
-            outRanges.push_back(LayerRange{cursor, cursor + count});
-            cursor += count;
-        }
-        if (sum != totalLayers) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "sum(model.pp_layer_counts) must equal num_hidden_layers");
-        }
+    if (ppSize == 1 && ppLayerCounts.empty()) {
+        outRanges.push_back(LayerRange{0, totalLayers});
         return Status::OK();
     }
-
-    const std::uint32_t base = totalLayers / ppSize;
-    const std::uint32_t rem = totalLayers % ppSize;
-    std::vector<std::uint32_t> counts(ppSize, base);
-    if (rem > 0) {
-        if (engine == InferenceEngine::SGLANG) {
-            // SGLang get_pp_indices (sglang/srt/distributed/utils.py): distribute +1 remainder
-            // to the last `rem` stages (e.g. 78/4 -> 19,19,20,20).
-            for (std::uint32_t i = 0; i < rem; ++i) { counts[ppSize - rem + i] += 1U; }
-        } else {
-            // vLLM get_pp_indices (vllm/distributed/utils.py): distribute +1 remainder from
-            // partitions[-2] backwards, skipping the last stage (e.g. 78/4 -> 19,20,20,19).
-            for (std::uint32_t i = 2; i < rem + 2; ++i) { counts[ppSize - i] += 1U; }
-        }
+    if (ppLayerCounts.size() != ppSize) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.pp_layer_counts length must match model.pp_size");
     }
+    std::uint64_t sum = 0;
     std::uint32_t cursor = 0;
-    for (const std::uint32_t count : counts) {
+    for (const std::uint32_t count : ppLayerCounts) {
+        if (count == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "model.pp_layer_counts entries must be > 0");
+        }
+        sum += count;
+        if (sum > totalLayers) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "sum(model.pp_layer_counts) exceeds num_hidden_layers");
+        }
         outRanges.push_back(LayerRange{cursor, cursor + count});
         cursor += count;
+    }
+    if (sum != totalLayers) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "sum(model.pp_layer_counts) must equal num_hidden_layers");
     }
     return Status::OK();
 }
@@ -343,8 +324,7 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;
-    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
-                             InferenceEngine::VLLM_ASCEND, ranges);
+    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
     if (!status.ok()) { return status; }
 
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec.numHiddenLayers, spec.vllm);
@@ -431,8 +411,7 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
     if (!status.ok()) { return status; }
 
     std::vector<LayerRange> ranges;
-    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
-                             InferenceEngine::SGLANG, ranges);
+    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
     if (!status.ok()) { return status; }
 
     const std::uint64_t mainSliceBytes = mainPerTok * cfg.blockSize;
@@ -499,8 +478,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geo
 
     // Validate pp_layer_counts if explicitly provided even at PP=1.
     std::vector<LayerRange> ranges;
-    auto status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts,
-                                  InferenceEngine::VLLM_ASCEND, ranges);
+    auto status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
     if (!status.ok()) { return status; }
 
     // Per-row / per-token byte sizes matching vllm_ascend/models/deepseek_v41/cache_config.py.

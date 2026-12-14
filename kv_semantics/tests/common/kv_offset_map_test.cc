@@ -33,8 +33,8 @@
 #include <utility>
 #include <vector>
 #include "key_resolver.h"
-#include "model_config_parser.h"
 #include "kv_types.h"
+#include "model_config_parser.h"
 #include "task/task_manager.h"
 
 namespace kv::test {
@@ -174,13 +174,18 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     EXPECT_EQ(ordered[1].namespaceName, "tenant-a_pp1");
     EXPECT_EQ(ordered[1].valueSizeBytes, 3174912U);
 
-    // Default vLLM PP=4 partition (vllm/distributed/utils.py::get_pp_indices): [19, 20, 20, 19].
+    // Explicit vLLM PP=4 partition: [19, 20, 20, 19].
     // Active indexers per stage: pp0=[0,1,2,6,10,14,18] (7, ends with active L18 scale unpadded),
     // pp1=[22,26,30,34,38] (5, ends with active L38 scale unpadded),
     // pp2=[42,46,50,54,58] (5, ends with active L58 scale unpadded),
     // pp3=[62,66,70,74] (4, ends with shared L77).
     auto pp4Cfg = MakeGlm52VllmConfig(true);
     pp4Cfg.ppSize = 4;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, pp4Cfg, kTestOffsetAlignment, mapsByGnsid)
+            .code,
+        StatusCode::INVALID_ARGUMENT);
+    pp4Cfg.ppLayerCounts = {19, 20, 20, 19};
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, pp4Cfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
@@ -388,9 +393,13 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
                   .code,
               StatusCode::INVALID_ARGUMENT);
 
-    // SGLang PP=4 remainder-to-back partition: [19, 19, 20, 20] layers across pp0..pp3.
+    // Explicit SGLang PP=4 partition: [19, 19, 20, 20] layers across pp0..pp3.
     auto ppCfg = MakeGlm52SglangConfig();
     ppCfg.ppSize = 4;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, ppCfg, kTestOffsetAlignment, mapsByGnsid).code,
+        StatusCode::INVALID_ARGUMENT);
+    ppCfg.ppLayerCounts = {19, 19, 20, 20};
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, ppCfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
