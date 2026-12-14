@@ -247,7 +247,7 @@ struct KeyResolutionConfig {
 };
 
 struct VllmModelOptions {
-    std::string deviceType{"a2"};
+    std::string deviceType{"a5"};
     // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};
     // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).

@@ -271,6 +271,7 @@ TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
     cfg.name = "glm-5.3";
     cfg.kvCacheDtype = "fp8";
     cfg.indexerKvDtype = "fp8";
+    cfg.vllm.deviceType = "a2";
     EXPECT_EQ(compute().code, StatusCode::UNSUPPORTED);
     cfg.vllm.deviceType = "a5";
     ASSERT_TRUE(compute().ok());
