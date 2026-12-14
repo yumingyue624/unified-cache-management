@@ -23,7 +23,6 @@
  * */
 #pragma once
 
-#include <charconv>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
@@ -42,18 +41,9 @@ std::uint32_t ParseConfigUint32(const std::string& value, std::uint32_t fallback
 std::uint16_t ParseConfigUint16(const std::string& value, std::uint16_t fallback);
 
 // Strict parsers leave the output unchanged on failure.
-template <typename Integer>
-bool TryParseConfigInteger(const std::string& text, Integer& value)
-{
-    if (text.empty()) { return false; }
-    Integer parsed{};
-    const auto* end = text.data() + text.size();
-    const auto [rest, error] = std::from_chars(text.data(), end, parsed);
-    if (error != std::errc{} || rest != end) { return false; }
-    value = parsed;
-    return true;
-}
-
+bool TryParseConfigInteger(const std::string& text, std::uint64_t& value);
+bool TryParseConfigInteger(const std::string& text, std::uint32_t& value);
+bool TryParseConfigInteger(const std::string& text, int& value);
 bool TryParseConfigBool(const std::string& text, bool& value);
 
 Protocol ParseConfigProtocol(std::string value);

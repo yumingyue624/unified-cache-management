@@ -67,6 +67,14 @@ TEST(ParserCommonTest, TryParseConfigIntegerRequiresFullDecimalValue)
         EXPECT_FALSE(TryParseConfigInteger(text, value)) << text;
         EXPECT_EQ(value, 10U);
     }
+
+    std::uint64_t wide = 0;
+    ASSERT_TRUE(TryParseConfigInteger("4294967296", wide));
+    EXPECT_EQ(wide, 4294967296ULL);
+
+    int number = 0;
+    ASSERT_TRUE(TryParseConfigInteger("-1", number));
+    EXPECT_EQ(number, -1);
 }
 
 TEST(ParserCommonTest, TryParseConfigBoolRejectsUnknownValues)
