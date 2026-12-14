@@ -248,8 +248,7 @@ struct KeyResolutionConfig {
 
 struct VllmModelOptions {
     bool useLayerwise{true};
-    std::string hardwareProfile{"a2_a3"};
-    std::uint32_t mtpLayers{0};
+    std::string deviceType{"a2"};
     // Speculative tokens for KDA/Mamba conv_state width (conv_kernel - 1 + num_speculative_tokens).
     // When 0, defaults to mtpLayers; allows num_speculative_tokens > mtpLayers (e.g. 2 with 1
     // reused MTP layer on GLM-5.3-Flash, up to KDA_MAX_RECURRENT_TOKENS - 1 = 7).
@@ -266,23 +265,24 @@ struct VllmModelOptions {
 };
 
 struct SglangModelOptions {
-    bool useDirectLinker{true};
-    std::string attnBackend{"flashmla"};
-    std::string draftMode{"none"};
-    std::uint32_t draftLayers{0};
+    std::string attentionBackend{"flashmla"};
+    std::string kvLayout;
     std::string draftKvDtype;
-    bool swaBoundedReplay{false};
+    bool enableEncoderSwaBoundedReplay{false};
 };
 
 struct KvModelConfig {
     std::string name;
     std::string baseKvns;
     std::uint32_t blockSize{0};
-    std::string kvDtype;
-    std::string indexerDtype;
+    std::string kvCacheDtype;
+    std::string indexerKvDtype;
     std::uint32_t ppSize{1};
     std::vector<std::uint32_t> ppLayerCounts;
     std::uint32_t tpSize{1};
+
+    // Physical MTP layers included in storage, independent of speculative token count.
+    std::uint32_t mtpLayers{0};
 
     VllmModelOptions vllm;
     SglangModelOptions sglang;

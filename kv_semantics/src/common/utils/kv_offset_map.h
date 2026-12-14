@@ -83,7 +83,7 @@ Status InitModelOffsetMaps(
     std::vector<std::pair<std::string, std::size_t>>* outOrderedValueSizes = nullptr);
 
 // Stateless per-batch O(1) offset aligner with gnsid caching and non-model warmup passthrough.
-// Keeps 512B alignment lookup, exact slice-length verification, and 24-bit wire cap self-contained.
+// Keeps offset map lookup, exact slice-length verification, and 24-bit wire cap self-contained.
 struct OffsetMapAligner {
     const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps{nullptr};
     const std::unordered_map<std::uint32_t, std::size_t>* valueSizes{nullptr};

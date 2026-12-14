@@ -32,6 +32,7 @@ namespace {
 
 // Tracks which model.* prefixes were seen during config parsing to reject cross-engine mismatches.
 struct ModelConfigParseTracker {
+    bool hasPpSize{false};
     bool anyModelKey{false};
     bool anyVllmKey{false};
     bool anySglangKey{false};
@@ -96,15 +97,16 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         }
         return Status::OK();
     }
-    if (key == "model.kv_dtype") {
-        modelConfig.kvDtype = val;
+    if (key == "model.kv_cache_dtype") {
+        modelConfig.kvCacheDtype = val;
         return Status::OK();
     }
-    if (key == "model.indexer_dtype") {
-        modelConfig.indexerDtype = val;
+    if (key == "model.indexer_kv_dtype") {
+        modelConfig.indexerKvDtype = val;
         return Status::OK();
     }
     if (key == "model.pp_size") {
+        tracker.hasPpSize = true;
         if (!ParseInteger(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.pp_size: " + val);
         }
@@ -136,6 +138,13 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
 
+    if (key == "model.mtp_layers") {
+        if (!ParseInteger(val, modelConfig.mtpLayers)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.mtp_layers: " + val);
+        }
+        return Status::OK();
+    }
+
     // vLLM-Ascend exclusive model.vllm.* keys.
     if (key == "model.vllm.use_layerwise") {
         if (!ParseBool(val, modelConfig.vllm.useLayerwise)) {
@@ -144,15 +153,8 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         }
         return Status::OK();
     }
-    if (key == "model.vllm.hardware_profile") {
-        modelConfig.vllm.hardwareProfile = val;
-        return Status::OK();
-    }
-    if (key == "model.vllm.mtp_layers") {
-        if (!ParseInteger(val, modelConfig.vllm.mtpLayers)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.vllm.mtp_layers: " + val);
-        }
+    if (key == "model.vllm.device_type") {
+        modelConfig.vllm.deviceType = val;
         return Status::OK();
     }
     if (key == "model.vllm.num_speculative_tokens") {
@@ -196,36 +198,22 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
     }
 
     // SGLang exclusive model.sglang.* keys.
-    if (key == "model.sglang.use_direct_linker") {
-        if (!ParseBool(val, modelConfig.sglang.useDirectLinker)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.sglang.use_direct_linker: " + val);
-        }
+    if (key == "model.sglang.attention_backend") {
+        modelConfig.sglang.attentionBackend = val;
         return Status::OK();
     }
-    if (key == "model.sglang.attn_backend") {
-        modelConfig.sglang.attnBackend = val;
-        return Status::OK();
-    }
-    if (key == "model.sglang.draft_mode") {
-        modelConfig.sglang.draftMode = val;
-        return Status::OK();
-    }
-    if (key == "model.sglang.draft_layers") {
-        if (!ParseInteger(val, modelConfig.sglang.draftLayers)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.sglang.draft_layers: " + val);
-        }
+    if (key == "model.sglang.kv_layout") {
+        modelConfig.sglang.kvLayout = val;
         return Status::OK();
     }
     if (key == "model.sglang.draft_kv_dtype") {
         modelConfig.sglang.draftKvDtype = val;
         return Status::OK();
     }
-    if (key == "model.sglang.swa_bounded_replay") {
-        if (!ParseBool(val, modelConfig.sglang.swaBoundedReplay)) {
+    if (key == "model.sglang.enable_encoder_swa_bounded_replay") {
+        if (!ParseBool(val, modelConfig.sglang.enableEncoderSwaBoundedReplay)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.sglang.swa_bounded_replay: " + val);
+                                 "invalid model.sglang.enable_encoder_swa_bounded_replay: " + val);
         }
         return Status::OK();
     }
@@ -348,6 +336,14 @@ Status ReadKvClientConfigFile(const std::string& configPath, KvClientConfig& out
         if (!handled && handleField) { handleField(key, val); }
     }
 
+    auto& model = outConfig.modelConfig;
+    if (!model.ppLayerCounts.empty()) {
+        if (tracker.hasPpSize && model.ppSize != model.ppLayerCounts.size()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "model.pp_size must match model.pp_layer_counts");
+        }
+        model.ppSize = static_cast<std::uint32_t>(model.ppLayerCounts.size());
+    }
     return ValidateParsedModelConfig(outConfig.keyResolution.engine, outConfig.modelConfig,
                                      tracker);
 }
