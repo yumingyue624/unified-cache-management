@@ -247,7 +247,6 @@ struct KeyResolutionConfig {
 };
 
 struct VllmModelOptions {
-    bool useLayerwise{true};
     std::string deviceType{"a2"};
     // Speculative tokens for KDA/Mamba conv_state width (conv_kernel - 1 + num_speculative_tokens).
     // When 0, defaults to mtpLayers; allows num_speculative_tokens > mtpLayers (e.g. 2 with 1
@@ -280,6 +279,7 @@ struct KvModelConfig {
     std::uint32_t ppSize{1};
     std::vector<std::uint32_t> ppLayerCounts;
     std::uint32_t tpSize{1};
+    bool useLayerwise{true};
 
     // Physical MTP layers included in storage, independent of speculative token count.
     std::uint32_t mtpLayers{0};

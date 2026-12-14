@@ -144,15 +144,15 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         }
         return Status::OK();
     }
-
-    // vLLM-Ascend exclusive model.vllm.* keys.
-    if (key == "model.vllm.use_layerwise") {
-        if (!ParseBool(val, modelConfig.vllm.useLayerwise)) {
+    if (key == "model.use_layerwise") {
+        if (!ParseBool(val, modelConfig.useLayerwise)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.vllm.use_layerwise: " + val);
+                                 "invalid model.use_layerwise: " + val);
         }
         return Status::OK();
     }
+
+    // vLLM-Ascend exclusive model.vllm.* keys.
     if (key == "model.vllm.device_type") {
         modelConfig.vllm.deviceType = val;
         return Status::OK();
