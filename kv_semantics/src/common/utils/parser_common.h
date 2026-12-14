@@ -28,7 +28,6 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include "config_value.h"
 #include "kv_transport.h"
 
 namespace kv {
@@ -44,6 +43,7 @@ Protocol ParseConfigProtocol(std::string value);
 TransProviderType ParseConfigTransProviderType(std::string value);
 
 std::string NormalizeAttrValue(std::string value);
+std::string ToLower(std::string value);
 bool GetAttr(const std::unordered_map<std::string, std::string>& attrs, const std::string& key,
              std::string& value);
 // Return the first present key, including an explicitly empty value.

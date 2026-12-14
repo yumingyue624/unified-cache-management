@@ -24,7 +24,7 @@
 #include "model_spec.h"
 #include <string_view>
 #include <utility>
-#include "config_value.h"
+#include "parser_common.h"
 
 namespace kv {
 namespace {
