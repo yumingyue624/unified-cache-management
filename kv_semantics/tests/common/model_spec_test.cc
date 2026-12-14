@@ -112,6 +112,7 @@ TEST(ModelConfigTest, SharedConfigReaderParsesLayoutAndForwardsRuntimeFields)
              << "inference.engine = sglang\n"
              << "model.name = glm-5.2\n"
              << "model.block_size = 64\n"
+             << "client.offset_alignment = 256\n"
              << "client.namespace_value_sizes = first:512, second:256\n"
              << "waitTimeoutMs = 1000\n";
     }
@@ -125,6 +126,7 @@ TEST(ModelConfigTest, SharedConfigReaderParsesLayoutAndForwardsRuntimeFields)
     ASSERT_TRUE(status.ok()) << status.message;
     EXPECT_EQ(cfg.keyResolution.engine, InferenceEngine::SGLANG);
     EXPECT_EQ(cfg.modelConfig.blockSize, 64U);
+    EXPECT_EQ(cfg.offsetAlignmentBytes, 256);
     EXPECT_EQ(order, (std::vector<std::string>{"first", "second"}));
     ASSERT_EQ(fields.size(), 2U);
     EXPECT_EQ(fields[0], std::make_pair(std::string("client.client_id"), std::string("42")));
@@ -191,6 +193,7 @@ TEST(ModelConfigTest, ReadsSglangDraftAndPipelineOptions)
     EXPECT_EQ(options.attentionBackend, "trtllm");
     EXPECT_EQ(cfg.modelConfig.mtpLayers, 1U);
     EXPECT_EQ(options.draftKvDtype, "bf16");
+    EXPECT_EQ(cfg.offsetAlignmentBytes, 0);
 }
 
 TEST(ModelConfigTest, ReadsDeepSeekLayoutSeparatelyFromDtype)

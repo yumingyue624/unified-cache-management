@@ -93,7 +93,7 @@ private:
     Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize, CursorUpdate& update,
                              bool load) const;
 
-    int offsetAlignmentBytes_{kAlignmentBytes};
+    int offsetAlignmentBytes_{0};
     InferenceEngine engine_{InferenceEngine::GENERIC};
     // Owned by the client and stable from worker startup through join.
     const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
