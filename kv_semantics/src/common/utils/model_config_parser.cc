@@ -32,7 +32,6 @@ namespace {
 
 // Tracks which model.* prefixes were seen during config parsing to reject cross-engine mismatches.
 struct ModelConfigParseTracker {
-    bool hasPpSize{false};
     bool anyModelKey{false};
     bool anyVllmKey{false};
     bool anySglangKey{false};
@@ -106,7 +105,6 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.pp_size") {
-        tracker.hasPpSize = true;
         if (!ParseInteger(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.pp_size: " + val);
         }
@@ -306,13 +304,14 @@ Status ReadKvClientConfigFile(const std::string& configPath, KvClientConfig& out
         if (!handled && handleField) { handleField(key, val); }
     }
 
-    auto& model = outConfig.modelConfig;
-    if (!model.ppLayerCounts.empty()) {
-        if (tracker.hasPpSize && model.ppSize != model.ppLayerCounts.size()) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "model.pp_size must match model.pp_layer_counts");
-        }
-        model.ppSize = static_cast<std::uint32_t>(model.ppLayerCounts.size());
+    const auto& model = outConfig.modelConfig;
+    if (model.ppSize > 1 && model.ppLayerCounts.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.pp_layer_counts is required when model.pp_size > 1");
+    }
+    if (!model.ppLayerCounts.empty() && model.ppLayerCounts.size() != model.ppSize) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.pp_layer_counts length must match model.pp_size");
     }
     return ValidateParsedModelConfig(outConfig.keyResolution.engine, outConfig.modelConfig,
                                      tracker);
