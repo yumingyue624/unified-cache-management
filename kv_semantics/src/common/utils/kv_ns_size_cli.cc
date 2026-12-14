@@ -28,7 +28,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include "kv_client_config_file.h"
+#include "model_config_parser.h"
 #include "kv_offset_map.h"
 
 namespace {

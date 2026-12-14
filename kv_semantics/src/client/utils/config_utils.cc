@@ -27,7 +27,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include "kv_client_config_file.h"
+#include "model_config_parser.h"
 #include "logger.h"
 #include "parser_common.h"
 #include "status_utils.h"

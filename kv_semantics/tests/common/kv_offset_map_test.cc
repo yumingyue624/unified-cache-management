@@ -33,7 +33,7 @@
 #include <utility>
 #include <vector>
 #include "key_resolver.h"
-#include "kv_client_config_file.h"
+#include "model_config_parser.h"
 #include "kv_types.h"
 #include "task/task_manager.h"
 

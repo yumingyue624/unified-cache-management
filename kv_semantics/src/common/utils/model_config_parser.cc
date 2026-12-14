@@ -21,7 +21,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  * */
-#include "kv_client_config_file.h"
+#include "model_config_parser.h"
 #include <charconv>
 #include <fstream>
 #include <string_view>
