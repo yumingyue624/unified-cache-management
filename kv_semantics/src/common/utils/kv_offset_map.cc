@@ -320,10 +320,10 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     if (cfg.kvCacheDtype.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
     }
-    if (!cfg.vllm.useLayerwise && cfg.vllm.layerwiseMaxTransferBytes > 0) {
+    if (!cfg.useLayerwise && cfg.vllm.layerwiseMaxTransferBytes > 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.vllm.layerwise_max_transfer_bytes is only supported when "
-                             "model.vllm.use_layerwise=true");
+                             "model.use_layerwise=true");
     }
 
     VllmDsaMainKvLayout mainLayout;
@@ -348,13 +348,13 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     const std::uint32_t mainStrideSegments = cfg.vllm.mainKvStrideSplit ? scale : 1U;
     const std::uint32_t indexerStrideSegments = cfg.vllm.indexerStrideSplit ? scale : 1U;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
-    const bool bulkMode = !cfg.vllm.useLayerwise;
+    const bool bulkMode = !cfg.useLayerwise;
 
     if (cfg.vllm.bulkCoalescedMainKv) {
         if (!bulkMode) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "model.vllm.bulk_coalesced_main_kv is only supported when "
-                                 "model.vllm.use_layerwise=false");
+                                 "model.use_layerwise=false");
         }
         if (mainLayout.bytesPerTokenSlices.size() != 2U) {
             return Status::Error(
@@ -792,7 +792,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
     if (cfg.vllm.layerwiseMaxTransferBytes > 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.vllm.layerwise_max_transfer_bytes is only supported when "
-                             "model.vllm.use_layerwise=true");
+                             "model.use_layerwise=true");
     }
     if (cfg.vllm.bulkCoalescedMainKv) {
         return Status::Error(

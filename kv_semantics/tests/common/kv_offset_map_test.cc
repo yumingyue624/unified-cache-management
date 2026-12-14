@@ -51,7 +51,7 @@ KvModelConfig MakeGlm52VllmConfig(bool useLayerwise = true)
     cfg.kvCacheDtype = "c8";
     cfg.indexerKvDtype = "int8";
     cfg.ppSize = 1;
-    cfg.vllm.useLayerwise = useLayerwise;
+    cfg.useLayerwise = useLayerwise;
     return cfg;
 }
 
@@ -332,7 +332,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBulkCoalescedBf16MatchesOfficialSegments)
 
     // 4) Guardrails: rejected on layerwise, scale==1 (block_size=128), and single-tensor c8.
     auto badLayerwise = coalescedContig;
-    badLayerwise.vllm.useLayerwise = true;
+    badLayerwise.useLayerwise = true;
     EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badLayerwise, kTestOffsetAlignment,
                                   mapsByGnsid)
                   .code,
@@ -494,7 +494,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     vllmLayerwise.baseKvns = "tenant-a";
     vllmLayerwise.blockSize = 128;
     vllmLayerwise.kvCacheDtype = "bf16";
-    vllmLayerwise.vllm.useLayerwise = true;
+    vllmLayerwise.useLayerwise = true;
     EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmLayerwise, kTestOffsetAlignment,
                                   mapsByGnsid)
                   .code,
@@ -504,7 +504,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     //    group0 (4 source layers [2,8,14,20], lexicographical order [idxK, idxScale, longKv]) +
     //    10 target SWA groups (group2..group11, skipping non-cacheable CircularBuffer group1).
     KvModelConfig vllmBulk = vllmLayerwise;
-    vllmBulk.vllm.useLayerwise = false;
+    vllmBulk.useLayerwise = false;
     vllmBulk.vllm.deviceType = "a2";
     auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmBulk, kTestOffsetAlignment,
                                       mapsByGnsid, &ordered);
@@ -824,7 +824,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
              << "model.kv_cache_dtype=c8\n"
              << "model.pp_size=2\n"
              << "model.pp_layer_counts=40,38\n"
-             << "model.vllm.use_layerwise=true\n"
+             << "model.use_layerwise=true\n"
              << "model.vllm.bulk_coalesced_main_kv=false\n"
              << "model.mtp_layers=1\n";
     }
@@ -1045,7 +1045,7 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
     vllmLayerwise.blockSize = 4352;
     vllmLayerwise.kvCacheDtype = "bf16";
     vllmLayerwise.tpSize = 1;
-    vllmLayerwise.vllm.useLayerwise = true;
+    vllmLayerwise.useLayerwise = true;
     EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmLayerwise, kTestOffsetAlignment,
                                   mapsByGnsid)
                   .code,
@@ -1069,7 +1069,7 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
     //    - group3: 11 KDA layers * [147,456 B conv, 4,194,304 B recurrent] = 47,759,360 B
     //    - group4: 11 KDA layers * [147,456 B conv, 4,194,304 B recurrent] = 47,759,360 B
     KvModelConfig vllmBf16 = vllmLayerwise;
-    vllmBf16.vllm.useLayerwise = false;
+    vllmBf16.useLayerwise = false;
     auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmBf16, kTestOffsetAlignment,
                                       mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;

@@ -132,11 +132,11 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
     }
 
     if (engine == InferenceEngine::VLLM_ASCEND) {
-        if (modelConfig.vllm.useLayerwise && !spec->vllm.supportsLayerwise) {
+        if (modelConfig.useLayerwise && !spec->vllm.supportsLayerwise) {
             return Status::Error(StatusCode::UNSUPPORTED,
                                  "model '" + modelConfig.name +
                                      "' does not support vllm_ascend layerwise "
-                                     "(set model.vllm.use_layerwise=false for bulk mode)");
+                                     "(set model.use_layerwise=false for bulk mode)");
         }
     } else {
         if (!spec->sglang.has_value()) {
