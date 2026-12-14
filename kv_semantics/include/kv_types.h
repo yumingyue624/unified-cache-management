@@ -248,9 +248,7 @@ struct KeyResolutionConfig {
 
 struct VllmModelOptions {
     std::string deviceType{"a2"};
-    // Speculative tokens for KDA/Mamba conv_state width (conv_kernel - 1 + num_speculative_tokens).
-    // When 0, defaults to mtpLayers; allows num_speculative_tokens > mtpLayers (e.g. 2 with 1
-    // reused MTP layer on GLM-5.3-Flash, up to KDA_MAX_RECURRENT_TOKENS - 1 = 7).
+    // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};
     // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).
     std::string mambaCacheDtype{"auto"};
