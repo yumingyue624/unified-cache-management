@@ -175,28 +175,6 @@ Status TryParseModelConfigKey(std::string_view key, const std::string& val,
         }
         return Status::OK();
     }
-    if (key == "model.vllm.main_kv_stride_split") {
-        if (!ParseBool(val, modelConfig.vllm.mainKvStrideSplit)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.vllm.main_kv_stride_split: " + val);
-        }
-        return Status::OK();
-    }
-    if (key == "model.vllm.indexer_stride_split") {
-        if (!ParseBool(val, modelConfig.vllm.indexerStrideSplit)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.vllm.indexer_stride_split: " + val);
-        }
-        return Status::OK();
-    }
-    if (key == "model.vllm.bulk_coalesced_main_kv") {
-        if (!ParseBool(val, modelConfig.vllm.bulkCoalescedMainKv)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.vllm.bulk_coalesced_main_kv: " + val);
-        }
-        return Status::OK();
-    }
-
     // SGLang exclusive model.sglang.* keys.
     if (key == "model.sglang.attention_backend") {
         modelConfig.sglang.attentionBackend = val;

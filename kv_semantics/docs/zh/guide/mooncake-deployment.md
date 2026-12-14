@@ -228,6 +228,8 @@ EOF
 
 模型布局示例见 [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf)。使用与客户端相同的配置运行 `"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"`，核对各命名空间的容量。切换布局或对齐值后，避免用新布局读取旧数据。
 
+vLLM-Ascend v0.30.0 的 GLM-5.2 和 GLM-5.3 使用 SFA 缓存。BF16 和 FP16 的 NoPE 与 RoPE 分别传输。增大 `block_size` 不会使这两个张量合并。
+
 使用 **SGLang** 时，将 `$SDK_CONFIG` 中的 `inference.engine` 改为 `sglang`。部分 SGLang 版本在启动阶段会写入并读回一个 4096 字节的预热对象；若关闭了 Mooncake 内存池（如 `global_segment_size=0`），需同时补充租户默认 namespace 的对象长度（默认租户为 `default`，自定义租户请替换为 Mooncake 配置中的 `tenant_id`）：
 
 ```ini

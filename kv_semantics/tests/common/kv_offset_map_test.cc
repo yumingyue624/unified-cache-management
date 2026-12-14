@@ -308,78 +308,24 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
               StatusCode::INVALID_ARGUMENT);
 }
 
-TEST(KvOffsetMapTest, Glm52VllmAscendBulkCoalescedBf16MatchesOfficialSegments)
+TEST(KvOffsetMapTest, GlmSfaMultiPageBlocksKeepSeparateTensors)
 {
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
-    std::vector<NamespaceOffsetMap> ordered;
-
-    // Mirrors vllm-ascend v0.30.0 tests/ut/distributed/ascend_store/
-    // test_coalesced_cache_transfer.py (scale=3 -> block_size=384, NoPE=512, RoPE=64, BF16):
-    // 1) Coalesced without inter-page gap: Layer 0 main KV is 1 slice [442,368].
-    auto coalescedContig = MakeGlm52VllmConfig(false);
-    coalescedContig.blockSize = 384;
-    coalescedContig.kvCacheDtype = "bf16";
-    coalescedContig.vllm.bulkCoalescedMainKv = true;
-    coalescedContig.vllm.mainKvStrideSplit = false;
-    auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, coalescedContig,
-                                      kTestOffsetAlignment, mapsByGnsid, &ordered);
-    ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 1U);
-    EXPECT_EQ(ordered[0].namespaceName, "tenant-a_group0_pp0");
-    EXPECT_EQ(ordered[0].offsetMap.size(), 78U + 21U * 2U);
-    ExpectSlices(ordered[0], "tenant-a_group0_pp0", GlmVllmSlices(0, 78, {442368}, {49152, 768}));
-    const auto contiguousSize = ordered[0].valueSizeBytes;
-    EXPECT_EQ(ordered[0].offsetMap.at(0U).expectedLength, 442368U);
-    EXPECT_EQ(ordered[0].offsetMap.at(442368U).expectedLength, 49152U);  // L0 indexer K (384*128)
-    EXPECT_EQ(ordered[0].offsetMap.at(491520U).expectedLength, 768U);    // L0 indexer scale (384*2)
-
-    // 2) Coalesced with inter-page gap: Layer 0 main KV is 3 slices [147,456, 147,456, 147,456].
-    auto coalescedPaged = coalescedContig;
-    coalescedPaged.vllm.mainKvStrideSplit = true;
-    status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, coalescedPaged, kTestOffsetAlignment,
-                                 mapsByGnsid, &ordered);
-    ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 1U);
-    EXPECT_EQ(ordered[0].offsetMap.size(), 78U * 3U + 21U * 2U);
-    ExpectSlices(ordered[0], "tenant-a_group0_pp0",
-                 GlmVllmSlices(0, 78, {147456, 147456, 147456}, {49152, 768}));
-    EXPECT_EQ(ordered[0].valueSizeBytes, contiguousSize);
-    EXPECT_EQ(ordered[0].offsetMap.at(0U).expectedLength, 147456U);
-    EXPECT_EQ(ordered[0].offsetMap.at(147456U).expectedLength, 147456U);
-    EXPECT_EQ(ordered[0].offsetMap.at(294912U).expectedLength, 147456U);
-    EXPECT_EQ(ordered[0].offsetMap.at(442368U).expectedLength, 49152U);
-
-    // 3) Separate-storage bulk (bulk_coalesced_main_kv=false): Layer 0 main KV is [393,216,
-    // 49,152].
-    auto separateBulk = coalescedContig;
-    separateBulk.vllm.bulkCoalescedMainKv = false;
-    status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, separateBulk, kTestOffsetAlignment,
-                                 mapsByGnsid, &ordered);
-    ASSERT_TRUE(status.ok()) << status.message;
-    EXPECT_EQ(ordered[0].offsetMap.at(0U).expectedLength, 393216U);
-    EXPECT_EQ(ordered[0].offsetMap.at(393216U).expectedLength, 49152U);
-
-    // 4) Guardrails: rejected on layerwise, scale==1 (block_size=128), and single-tensor c8.
-    auto badLayerwise = coalescedContig;
-    badLayerwise.useLayerwise = true;
-    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badLayerwise, kTestOffsetAlignment,
-                                  mapsByGnsid)
-                  .code,
-              StatusCode::INVALID_ARGUMENT);
-
-    auto badScale1 = coalescedContig;
-    badScale1.blockSize = 128;
-    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badScale1, kTestOffsetAlignment,
-                                  mapsByGnsid)
-                  .code,
-              StatusCode::INVALID_ARGUMENT);
-
-    auto badC8 = coalescedContig;
-    badC8.kvCacheDtype = "c8";
-    EXPECT_EQ(
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badC8, kTestOffsetAlignment, mapsByGnsid)
-            .code,
-        StatusCode::INVALID_ARGUMENT);
+    for (const auto* model : {"glm-5.2", "glm-5.3"}) {
+        for (bool layerwise : {false, true}) {
+            auto cfg = MakeGlm52VllmConfig(layerwise);
+            cfg.name = model;
+            cfg.blockSize = 256;
+            cfg.kvCacheDtype = "bf16";
+            std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+            std::vector<NamespaceOffsetMap> ordered;
+            const auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg,
+                                                    kTestOffsetAlignment, maps, &ordered);
+            ASSERT_TRUE(status.ok()) << status.message;
+            ASSERT_EQ(ordered.size(), 1U);
+            ExpectSlices(ordered[0], layerwise ? "tenant-a" : "tenant-a_group0_pp0",
+                         GlmVllmSlices(0, 78, {262144, 32768}, {32768, 512}));
+        }
+    }
 }
 
 TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
@@ -842,7 +788,7 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
     }
     EXPECT_EQ(KvClientConfig::LoadFromFile(path, cfg).code, StatusCode::INVALID_ARGUMENT);
 
-    // Valid partitioned config parses cleanly (including bulk_coalesced_main_kv).
+    // Valid partitioned config parses cleanly.
     {
         std::ofstream file(path);
         file << "inference.engine=vllm_ascend\n"
@@ -854,13 +800,11 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
              << "model.pp_size=2\n"
              << "model.pp_layer_counts=40,38\n"
              << "model.use_layerwise=true\n"
-             << "model.vllm.bulk_coalesced_main_kv=false\n"
              << "model.mtp_layers=1\n";
     }
     ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
     EXPECT_TRUE(cfg.modelConfig.Enabled());
     EXPECT_EQ(cfg.modelConfig.name, "glm-5.2");
-    EXPECT_FALSE(cfg.modelConfig.vllm.bulkCoalescedMainKv);
     EXPECT_EQ(cfg.modelConfig.mtpLayers, 1U);
     ASSERT_EQ(cfg.modelConfig.ppLayerCounts.size(), 2U);
     EXPECT_EQ(cfg.modelConfig.ppLayerCounts[0], 40U);
@@ -1256,13 +1200,6 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
                                   mapsByGnsid)
                   .code,
               StatusCode::INVALID_ARGUMENT);
-
-    auto split = vllmBf16;
-    split.vllm.indexerStrideSplit = true;
-    EXPECT_EQ(
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, split, kTestOffsetAlignment, mapsByGnsid)
-            .code,
-        StatusCode::INVALID_ARGUMENT);
 
     auto badSpecNoMtp = vllmBf16;
     badSpecNoMtp.vllm.numSpeculativeTokens = 2;

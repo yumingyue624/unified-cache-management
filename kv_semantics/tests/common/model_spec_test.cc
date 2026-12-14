@@ -243,8 +243,9 @@ TEST(ModelConfigTest, RejectsInvalidValuesAndUnknownKeys)
          {"model.block_size=0", "model.pp_size=-1", "model.pp_layer_counts=40,38\nmodel.pp_size=1",
           "model.tp_size=4294967296", "model.pp_layer_counts=40,,38", "model.pp_layer_counts=40,0",
           "model.mtp_layers=1x", "model.use_layerwise=yes", "model.vllm.unknown=true",
-          "model.unknown=1", "client.namespace_value_sizes=a:512,a:1024",
-          "client.namespace_value_sizes=a:0"}) {
+          "model.vllm.main_kv_stride_split=true", "model.vllm.indexer_stride_split=true",
+          "model.vllm.bulk_coalesced_main_kv=true", "model.unknown=1",
+          "client.namespace_value_sizes=a:512,a:1024", "client.namespace_value_sizes=a:0"}) {
         std::ofstream(path) << "inference.engine=vllm_ascend\nmodel.name=glm-5.2\n" << field;
         KvClientConfig cfg;
         EXPECT_EQ(ReadKvClientConfigFile(path, cfg).code, StatusCode::INVALID_ARGUMENT) << field;

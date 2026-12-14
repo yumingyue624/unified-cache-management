@@ -142,23 +142,14 @@ struct VllmDsaMainKvLayout {
     std::vector<std::uint64_t> bytesPerTokenSlices;
 };
 
-void AppendSegments(std::uint64_t rawBytes, std::uint32_t strideSegments,
-                    std::uint64_t maxTransferBytes, std::vector<std::uint64_t>& outSlices)
+void AppendTransferSlices(std::uint64_t bytes, std::uint64_t limit,
+                          std::vector<std::uint64_t>& outSlices)
 {
-    const std::uint32_t segCount = strideSegments > 1 ? strideSegments : 1U;
-    const std::uint64_t perSegBytes = rawBytes / segCount;
-    for (std::uint32_t seg = 0; seg < segCount; ++seg) {
-        if (maxTransferBytes == 0 || perSegBytes <= maxTransferBytes) {
-            outSlices.push_back(perSegBytes);
-            continue;
-        }
-        std::uint64_t remaining = perSegBytes;
-        while (remaining > 0) {
-            const std::uint64_t chunk = std::min(remaining, maxTransferBytes);
-            outSlices.push_back(chunk);
-            remaining -= chunk;
-        }
+    while (limit != 0 && bytes > limit) {
+        outSlices.push_back(limit);
+        bytes -= limit;
     }
+    outSlices.push_back(bytes);
 }
 
 Status ComputeVllmDsaMainKvLayout(const DsaGeometrySpec& geom, const std::string& kvCacheDtype,
@@ -359,50 +350,18 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec.numHiddenLayers, spec.vllm);
     const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
     const std::uint64_t idxScaleSliceBytes = idxScalePerTok * cfg.blockSize;
-    const std::uint32_t scale = cfg.blockSize / kVllmKernelBlockSize;
-    const std::uint32_t mainStrideSegments = cfg.vllm.mainKvStrideSplit ? scale : 1U;
-    const std::uint32_t indexerStrideSegments = cfg.vllm.indexerStrideSplit ? scale : 1U;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
     const bool bulkMode = !cfg.useLayerwise;
 
-    if (cfg.vllm.bulkCoalescedMainKv) {
-        if (!bulkMode) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "model.vllm.bulk_coalesced_main_kv is only supported when "
-                                 "model.use_layerwise=false");
-        }
-        if (mainLayout.bytesPerTokenSlices.size() != 2U) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "model.vllm.bulk_coalesced_main_kv requires two same-dtype main KV tensors "
-                "(bf16/fp16)");
-        }
-        if (scale <= 1U) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "model.vllm.bulk_coalesced_main_kv requires model.block_size > 128 (scale > 1)");
-        }
-    }
-
+    // Ascend SFA allocates each component separately, including for multi-page blocks.
     auto appendLayerSlices = [&](bool hasIndexer, std::vector<std::uint64_t>& outSlices) {
-        if (cfg.vllm.bulkCoalescedMainKv) {
-            // vllm-ascend v0.30.0 pool_worker.py::_get_combined_cache_transfer_segments:
-            // Coalesces adjacent same-storage NoPE + RoPE MLA views for complete bulk pages:
-            // - no inter-page gap (main_kv_stride_split=false): 1 slice [first_len + second_len]
-            // - inter-page gap (main_kv_stride_split=true): `scale` slices of page_bytes each.
-            const std::uint64_t combinedPerTok =
-                mainLayout.bytesPerTokenSlices[0] + mainLayout.bytesPerTokenSlices[1];
-            AppendSegments(combinedPerTok * cfg.blockSize, mainStrideSegments, maxBytes, outSlices);
-        } else {
-            for (const std::uint64_t perTokBytes : mainLayout.bytesPerTokenSlices) {
-                AppendSegments(perTokBytes * cfg.blockSize, mainStrideSegments, maxBytes,
-                               outSlices);
-            }
+        for (const auto perTokBytes : mainLayout.bytesPerTokenSlices) {
+            AppendTransferSlices(perTokBytes * cfg.blockSize, maxBytes, outSlices);
         }
         if (hasIndexer) {
-            AppendSegments(idxKSliceBytes, indexerStrideSegments, maxBytes, outSlices);
+            AppendTransferSlices(idxKSliceBytes, maxBytes, outSlices);
             if (idxScaleSliceBytes > 0) {
-                AppendSegments(idxScaleSliceBytes, indexerStrideSegments, maxBytes, outSlices);
+                AppendTransferSlices(idxScaleSliceBytes, maxBytes, outSlices);
             }
         }
     };
@@ -808,17 +767,6 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.vllm.layerwise_max_transfer_bytes is only supported when "
                              "model.use_layerwise=true");
-    }
-    // glm5next/cache_views.py creates row-major views for both NoPE and compressed KPool.
-    if (cfg.vllm.mainKvStrideSplit || cfg.vllm.indexerStrideSplit) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "GLM-5.3-Flash uses contiguous main KV and indexer pages");
-    }
-    if (cfg.vllm.bulkCoalescedMainKv) {
-        return Status::Error(
-            StatusCode::INVALID_ARGUMENT,
-            "model.vllm.bulk_coalesced_main_kv is not applicable to NoPE hybrid_kda_dsa "
-            "(single main MLA tensor per layer)");
     }
     if (cfg.tpSize == 0 || geom.linearNumHeads % cfg.tpSize != 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
