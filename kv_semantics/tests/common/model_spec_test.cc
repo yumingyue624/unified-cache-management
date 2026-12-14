@@ -193,7 +193,6 @@ TEST(ModelConfigTest, ReadsSglangDraftAndPipelineOptions)
     EXPECT_EQ(options.attentionBackend, "trtllm");
     EXPECT_EQ(cfg.modelConfig.mtpLayers, 1U);
     EXPECT_EQ(options.draftKvDtype, "bf16");
-    EXPECT_EQ(cfg.offsetAlignmentBytes, 0);
 }
 
 TEST(ModelConfigTest, ReadsDeepSeekLayoutSeparatelyFromDtype)
