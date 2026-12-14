@@ -166,7 +166,7 @@ Status ComputeVllmDsaMainKvLayout(const DsaGeometrySpec& geom, const std::string
 {
     outLayout.bytesPerTokenSlices.clear();
     const std::string dtype = ToLower(kvCacheDtype);
-    if (dtype == "c8" || dtype == "int8" || dtype == "fp8_e4m3" || dtype == "fp8") {
+    if (dtype == "c8" || dtype == "int8" || dtype == "fp8") {
         const std::uint64_t scaleGroups = geom.kvLoraRank / 128;
         // Single fused tensor: NoPE (1 B) + RoPE (BF16, 2 B) + per-128-dim FP32 scale (4 B).
         outLayout.bytesPerTokenSlices.push_back(
@@ -199,20 +199,21 @@ Status ComputeVllmDsaIndexerBytesPerToken(const DsaGeometrySpec& geom,
                                           const std::string& indexerKvDtype,
                                           std::uint64_t& outKBytes, std::uint64_t& outScaleBytes)
 {
-    // When model.indexer_kv_dtype is omitted, follow unquantized BF16/FP16 main KV (matching
-    // vllm-ascend v0.30.0 default BF16 indexer on unquantized GLM-5.2/5.3) and default to int8
-    // for quantized main KV (c8/int8/fp8/turboquant_4bit_nc).
-    const std::string normalizedKv = ToLower(kvCacheDtype);
-    const bool unquantizedMain = (normalizedKv == "bf16" || normalizedKv == "bfloat16" ||
-                                  normalizedKv == "fp16" || normalizedKv == "float16");
-    const std::string dtype = indexerKvDtype.empty() ? (unquantizedMain ? normalizedKv : "int8")
-                                                     : ToLower(indexerKvDtype);
+    // vLLM-Ascend chooses indexer quantization independently of the main KV format.
+    const auto main = ToLower(kvCacheDtype);
+    if (indexerKvDtype.empty() && main != "bf16" && main != "bfloat16" && main != "fp16" &&
+        main != "float16") {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "Set model.indexer_kv_dtype to the effective indexer dtype for quantized GLM KV");
+    }
+    const auto dtype = indexerKvDtype.empty() ? main : ToLower(indexerKvDtype);
     if (dtype == "int8") {
         outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim);  // INT8 (1 B)
         outScaleBytes = 2ULL;                                       // FP16 scale (2 B)
         return Status::OK();
     }
-    if (dtype == "fp8" || dtype == "fp8_e4m3") {
+    if (dtype == "fp8") {
         // A5 LI C8 (worker/v2/attn_utils.py): float8_e4m3fn K (1 B) + float32 scale (4 B).
         outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim);
         outScaleBytes = 4ULL;
@@ -326,6 +327,20 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
                              "model.use_layerwise=true");
     }
 
+    const auto device = ToLower(cfg.vllm.deviceType);
+    if (device != "a2" && device != "a3" && device != "a5") {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "unsupported model.vllm.device_type: " + device);
+    }
+    const auto mainDtype = ToLower(cfg.kvCacheDtype);
+    if (mainDtype == "turboquant_4bit_nc" && device == "a5") {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "turboquant_4bit_nc requires Ascend A2 or A3");
+    }
+    if ((mainDtype == "fp8" || ToLower(cfg.indexerKvDtype) == "fp8") && device != "a5") {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "vLLM-Ascend FP8 attention requires model.vllm.device_type=a5");
+    }
     VllmDsaMainKvLayout mainLayout;
     auto status = ComputeVllmDsaMainKvLayout(geom, cfg.kvCacheDtype, mainLayout);
     if (!status.ok()) { return status; }
@@ -496,7 +511,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geo
     if (cfg.baseKvns.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
     }
-    if (cfg.ppSize > 1) {
+    if (cfg.ppSize != 1) {
         return Status::Error(
             StatusCode::UNSUPPORTED,
             "vllm_ascend v0.30.0 deepseek-v4.1-flash only supports model.pp_size=1");
@@ -703,7 +718,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& g
             "(68 B/slot), got model.indexer_kv_dtype=" +
                 cfg.indexerKvDtype);
     }
-    if (cfg.ppSize > 1) {
+    if (cfg.ppSize != 1) {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "sglang deepseek-v4.1-flash does not support pp_size > 1");
     }
@@ -784,7 +799,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
     if (cfg.kvCacheDtype.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
     }
-    if (cfg.ppSize > 1) {
+    if (cfg.ppSize != 1) {
         return Status::Error(
             StatusCode::UNSUPPORTED,
             "vllm_ascend v0.30.0 hybrid_kda_dsa (glm-5.3-flash) only supports model.pp_size=1");
@@ -793,6 +808,11 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.vllm.layerwise_max_transfer_bytes is only supported when "
                              "model.use_layerwise=true");
+    }
+    // glm5next/cache_views.py creates row-major views for both NoPE and compressed KPool.
+    if (cfg.vllm.mainKvStrideSplit || cfg.vllm.indexerStrideSplit) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "GLM-5.3-Flash uses contiguous main KV and indexer pages");
     }
     if (cfg.vllm.bulkCoalescedMainKv) {
         return Status::Error(
@@ -861,30 +881,6 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
             "unsupported vllm_ascend hybrid_kda_dsa model.kv_cache_dtype: " + cfg.kvCacheDtype);
     }
 
-    // Speculative decoding on GLM-5.3-Flash (mtp.py:112,163 + kda.py:131,150-152):
-    // - Glm5NextMultiTokenPredictor reuses `mtp_layers` physical DSA layer(s) across steps
-    //   (<= num_nextn_predict_layers=1), while KDA conv_state width grows with
-    //   `num_speculative_tokens` (up to KDA_MAX_RECURRENT_TOKENS - 1 = 7).
-    constexpr std::uint32_t kKdaMaxSpeculativeTokens = 7U;
-    if (cfg.vllm.numSpeculativeTokens > 0U && cfg.mtpLayers == 0U) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.mtp_layers must be > 0 (e.g. 1) when "
-                             "model.vllm.num_speculative_tokens > 0");
-    }
-    if (cfg.vllm.numSpeculativeTokens > 0U && cfg.vllm.numSpeculativeTokens < cfg.mtpLayers) {
-        return Status::Error(
-            StatusCode::INVALID_ARGUMENT,
-            "model.vllm.num_speculative_tokens cannot be smaller than model.mtp_layers");
-    }
-    const std::uint32_t effectiveNumSpec =
-        (cfg.vllm.numSpeculativeTokens > 0U) ? cfg.vllm.numSpeculativeTokens : cfg.mtpLayers;
-    if (effectiveNumSpec > kKdaMaxSpeculativeTokens) {
-        return Status::Error(
-            StatusCode::INVALID_ARGUMENT,
-            "vllm_ascend v0.30.0 GLM KDA supports at most 7 speculative tokens, got " +
-                std::to_string(effectiveNumSpec));
-    }
-
     // KDA Mamba conv_state dtype (kda.py:117,148 + model.py:879):
     //   auto/bf16/bfloat16 -> 2 B (BF16); float32/fp32 -> 4 B (FP32).
     const std::string mambaDtype =
@@ -909,7 +905,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
     const std::uint64_t localConvDim =
         3ULL * localLinearHeads * static_cast<std::uint64_t>(geom.linearHeadDim);
     const std::uint64_t convWidth =
-        static_cast<std::uint64_t>(geom.linearConvKernelDim - 1U + effectiveNumSpec);
+        static_cast<std::uint64_t>(geom.linearConvKernelDim - 1U + cfg.vllm.numSpeculativeTokens);
     const std::uint64_t convSliceBytes = localConvDim * convWidth * convElemBytes;
     const std::uint64_t recurrentSliceBytes = localLinearHeads *
                                               static_cast<std::uint64_t>(geom.linearHeadDim) *
@@ -946,9 +942,6 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
                 ", kv_cache_dtype=" + cfg.kvCacheDtype + ", got " + std::to_string(cfg.blockSize));
     }
 
-    const std::uint32_t scale = cfg.blockSize / kVllmKernelBlockSize;
-    const std::uint32_t mainStrideSegments = cfg.vllm.mainKvStrideSplit ? scale : 1U;
-    const std::uint32_t idxStrideSegments = cfg.vllm.indexerStrideSplit ? scale : 1U;
     const std::uint64_t mainSliceBytes = mainPerTok * static_cast<std::uint64_t>(cfg.blockSize);
     const std::uint64_t idxSliceBytes =
         static_cast<std::uint64_t>(cfg.blockSize / geom.indexKpool) *
@@ -968,9 +961,8 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
     NamespaceSlicePlan dsaGroup;
     dsaGroup.namespaceName = formatGroupNs(0U);
     for (std::size_t i = 0; i < totalDsaLayers; ++i) {
-        AppendSegments(mainSliceBytes, mainStrideSegments, /*maxBytes=*/0ULL,
-                       dsaGroup.sliceLengths);
-        AppendSegments(idxSliceBytes, idxStrideSegments, /*maxBytes=*/0ULL, dsaGroup.sliceLengths);
+        dsaGroup.sliceLengths.push_back(mainSliceBytes);
+        dsaGroup.sliceLengths.push_back(idxSliceBytes);
     }
     outPlans.emplace_back(std::move(dsaGroup));
 

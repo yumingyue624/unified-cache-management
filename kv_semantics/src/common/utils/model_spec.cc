@@ -155,6 +155,15 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.mtp_layers exceeds model num_nextn_predict_layers");
     }
+    if (std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry)) {
+        // vLLM-Ascend glm5next/kda.py reserves one of eight recurrent slots for verification.
+        const auto tokens = modelConfig.vllm.numSpeculativeTokens;
+        if ((modelConfig.mtpLayers > 0) != (tokens > 0) || tokens > 7) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "GLM-5.3-Flash MTP requires model.mtp_layers=1 and "
+                                 "model.vllm.num_speculative_tokens in [1, 7], or both zero");
+        }
+    }
     if (!modelConfig.sglang.draftKvDtype.empty() && modelConfig.mtpLayers == 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.sglang.draft_kv_dtype requires model.mtp_layers > 0");

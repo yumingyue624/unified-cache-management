@@ -223,7 +223,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     EXPECT_EQ(ordered[0].offsetMap.at(147456U).expectedLength, 16384U);
     EXPECT_EQ(ordered[0].offsetMap.at(163840U).expectedLength, 256U);
 
-    // BF16 main KV with omitted indexer_dtype defaults to BF16 indexer (32,768 B, no scale),
+    // BF16 main KV with omitted indexer_kv_dtype defaults to BF16 indexer (32,768 B, no scale),
     // matching vllm-ascend v0.30.0 unquantized GLM-5.2/5.3 default.
     auto bf16DefaultIdx = bf16Cfg;
     bf16DefaultIdx.indexerKvDtype.clear();
@@ -239,6 +239,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     auto int8Fp8Cfg = MakeGlm52VllmConfig(true);
     int8Fp8Cfg.kvCacheDtype = "int8";
     int8Fp8Cfg.indexerKvDtype = "fp8";
+    int8Fp8Cfg.vllm.deviceType = "a5";
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, int8Fp8Cfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
@@ -255,6 +256,34 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a");
     EXPECT_EQ(ordered[0].offsetMap.size(), 123U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 7004928U);
+}
+
+TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
+{
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    std::vector<NamespaceOffsetMap> ordered;
+    auto cfg = MakeGlm52VllmConfig();
+    cfg.indexerKvDtype.clear();
+    auto compute = [&] {
+        return ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg, 512, maps, &ordered);
+    };
+    EXPECT_EQ(compute().code, StatusCode::INVALID_ARGUMENT);
+    cfg.name = "glm-5.3";
+    cfg.kvCacheDtype = "fp8";
+    cfg.indexerKvDtype = "fp8";
+    EXPECT_EQ(compute().code, StatusCode::UNSUPPORTED);
+    cfg.vllm.deviceType = "a5";
+    ASSERT_TRUE(compute().ok());
+    ExpectSlices(ordered.at(0), "tenant-a", GlmVllmSlices(0, 78, {83968}, {16384, 512}));
+    cfg.indexerKvDtype = "mxfp4";
+    ASSERT_TRUE(compute().ok());
+    ExpectSlices(ordered.at(0), "tenant-a", GlmVllmSlices(0, 78, {83968}, {8192, 512}));
+    cfg.kvCacheDtype = "turboquant_4bit_nc";
+    cfg.indexerKvDtype = "int8";
+    EXPECT_EQ(compute().code, StatusCode::UNSUPPORTED);
+    cfg.vllm.deviceType = "a3";
+    ASSERT_TRUE(compute().ok());
+    ExpectSlices(ordered.at(0), "tenant-a", GlmVllmSlices(0, 78, {49408}, {16384, 256}));
 }
 
 TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
@@ -1128,11 +1157,12 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
     EXPECT_EQ(ordered[1].offsetMap.at(2304U).expectedLength, 65536U);
     EXPECT_EQ(ordered[1].valueSizeBytes, 12U * (2560U + 65536U));
 
-    // 6) MTP=1 (default num_spec=1 -> conv width 4) and MTP with num_speculative_tokens=2
+    // 6) MTP=1 (num_spec=1 -> conv width 4) and MTP with num_speculative_tokens=2
     //    (engine reuses the 1 physical MTP DSA layer in group0, while KDA conv_state widens to
     //    width 5 = 245,760 B).
     KvModelConfig vllmMtp = vllmBf16;
     vllmMtp.mtpLayers = 1;
+    vllmMtp.vllm.numSpeculativeTokens = 1;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmMtp, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
@@ -1226,6 +1256,13 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
                                   mapsByGnsid)
                   .code,
               StatusCode::INVALID_ARGUMENT);
+
+    auto split = vllmBf16;
+    split.vllm.indexerStrideSplit = true;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, split, kTestOffsetAlignment, mapsByGnsid)
+            .code,
+        StatusCode::INVALID_ARGUMENT);
 
     auto badSpecNoMtp = vllmBf16;
     badSpecNoMtp.vllm.numSpeculativeTokens = 2;

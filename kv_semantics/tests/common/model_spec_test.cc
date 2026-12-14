@@ -64,6 +64,13 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
     EXPECT_EQ(spec, nullptr);
 
+    cfg.mtpLayers = 1;
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
+              StatusCode::INVALID_ARGUMENT);
+    cfg.vllm.numSpeculativeTokens = 7;
+    EXPECT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
+    cfg.mtpLayers = 0;
+    cfg.vllm.numSpeculativeTokens = 0;
     cfg.name = "deepseek-v4.1-flash";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
