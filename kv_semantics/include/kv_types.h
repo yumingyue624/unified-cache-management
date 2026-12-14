@@ -309,7 +309,7 @@ struct KvClientConfig {
     SharedProviderMode sharedProviderMode{SharedProviderMode::INDEPENDENT};
     std::unordered_map<std::string, std::string> attrs;
     std::unordered_map<std::string, std::size_t> namespaceValueSizes;
-    int offsetAlignmentBytes{0};  // Zero preserves the caller's offsets.
+    int offsetAlignmentBytes{kAlignmentBytes};  // Zero preserves the caller's offsets.
 };
 
 }  // namespace kv

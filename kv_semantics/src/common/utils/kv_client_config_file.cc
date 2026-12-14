@@ -315,14 +315,6 @@ Status ReadKvClientConfigFile(const std::string& configPath, KvClientConfig& out
             }
             continue;
         }
-        if (key == "client.offset_alignment") {
-            if (!ParseInteger(val, outConfig.offsetAlignmentBytes) ||
-                outConfig.offsetAlignmentBytes < 0) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "invalid client.offset_alignment: " + val);
-            }
-            continue;
-        }
         if (key == "client.namespace_value_sizes") {
             auto status =
                 ParseNamespaceValueSizes(val, outConfig.namespaceValueSizes, outManualOrder);
