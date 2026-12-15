@@ -26,18 +26,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include "kv_types.h"
+#include "model_layout.h"
 
 namespace kv {
-
-// Unified intermediate representation emitted by Layer 2 transport-path expanders.
-struct NamespaceSlicePlan {
-    std::string namespaceName;
-    std::vector<std::uint64_t> sliceLengths;
-};
 
 // Single full-slice entry inside a NamespaceOffsetMap (O(1) hot-path lookup).
 struct OffsetMapEntry {
@@ -66,8 +60,5 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
                            int offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                            std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
-
-// Computes the 32-bit gnsid for a resolved namespace string (matches KeyResolver's XXH32 hash).
-std::uint32_t ComputeNamespaceGnsid(std::string_view kvns);
 
 }  // namespace kv

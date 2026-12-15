@@ -104,6 +104,19 @@ std::vector<std::uint32_t> GlmVllmSlices(std::uint32_t first, std::uint32_t last
     return lengths;
 }
 
+TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesClientWithAndWithoutPadding)
+{
+    const NamespaceSlicePlan plan{"ns", {256, 1024, 17}};
+    for (const auto alignment : {0U, 512U, 1024U}) {
+        std::size_t bytes = 0;
+        ASSERT_TRUE(ComputeNamespaceSize(plan, alignment, bytes).ok());
+        std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+        ASSERT_TRUE(BuildOffsetMaps({plan}, alignment, maps).ok());
+        EXPECT_EQ(bytes, maps.at(HashNamespace("ns")).valueSizeBytes);
+        EXPECT_EQ(bytes, (alignment == 0 ? 256U : alignment) + 1024U + 17U);
+    }
+}
+
 TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
@@ -483,7 +496,7 @@ TEST(KvOffsetMapTest, BuildOffsetMapsUsesConfiguredAlignment)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
     const std::vector<NamespaceSlicePlan> plans = {{"ns", {256, 1024}}};
-    const auto id = ComputeNamespaceGnsid("ns");
+    const auto id = HashNamespace("ns");
 
     ASSERT_TRUE(BuildOffsetMaps(plans, 0, maps).ok());
     EXPECT_TRUE(maps.at(id).isIdentity);
