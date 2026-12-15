@@ -152,32 +152,19 @@ Status ParseNamespaceValueSizes(const std::string& value,
                                 std::unordered_map<std::string, std::size_t>& outSizes,
                                 std::vector<std::string>* outOrder)
 {
-    std::size_t start = 0;
-    while (start <= value.size()) {
-        const std::size_t comma = value.find(',', start);
-        const std::string entry = TrimConfigValue(
-            comma == std::string::npos ? value.substr(start) : value.substr(start, comma - start));
-        if (!entry.empty()) {
-            const std::size_t colon = entry.rfind(':');
-            const std::string namespaceName = colon == std::string::npos
-                                                  ? std::string{}
-                                                  : TrimConfigValue(entry.substr(0, colon));
-            const std::string sizeStr = colon == std::string::npos
-                                            ? std::string{}
-                                            : TrimConfigValue(entry.substr(colon + 1));
-            std::size_t bytes = 0;
-            if (namespaceName.empty() || !TryParseConfigInteger(sizeStr, bytes) || bytes == 0) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "invalid namespace size: " + entry);
-            }
-            if (!outSizes.emplace(namespaceName, bytes).second) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "duplicate namespace: " + namespaceName);
-            }
-            if (outOrder != nullptr) { outOrder->push_back(namespaceName); }
+    for (const auto& entry : SplitConfigValue(value, ',')) {
+        const auto pos = entry.rfind(':');
+        const auto namespaceName = TrimConfigValue(entry.substr(0, pos));
+        std::size_t bytes = 0;
+        if (pos == std::string::npos || namespaceName.empty() ||
+            !TryParseConfigInteger(TrimConfigValue(entry.substr(pos + 1)), bytes) || bytes == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid namespace size: " + entry);
         }
-        if (comma == std::string::npos) { break; }
-        start = comma + 1;
+        if (!outSizes.emplace(namespaceName, bytes).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "duplicate namespace: " + namespaceName);
+        }
+        if (outOrder != nullptr) { outOrder->push_back(namespaceName); }
     }
     return Status::OK();
 }
