@@ -787,6 +787,19 @@ TEST(KvOffsetMapTest, BuildOffsetMapsRejectsZeroLengthOverflowAndDuplicateNamesp
               StatusCode::INVALID_ARGUMENT);
 }
 
+TEST(KvOffsetMapTest, ParseInferenceEngineReportsInvalidValues)
+{
+    InferenceEngine engine = InferenceEngine::GENERIC;
+    ASSERT_TRUE(ParseInferenceEngine("vllm_ascend", engine).ok());
+    EXPECT_EQ(engine, InferenceEngine::VLLM_ASCEND);
+    ASSERT_TRUE(ParseInferenceEngine("sglang", engine).ok());
+    EXPECT_EQ(engine, InferenceEngine::SGLANG);
+    EXPECT_EQ(ParseInferenceEngine("unknown", engine).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(engine, InferenceEngine::SGLANG);
+    ASSERT_TRUE(ParseInferenceEngine("generic", engine).ok());
+    EXPECT_EQ(engine, InferenceEngine::GENERIC);
+}
+
 TEST(KvOffsetMapTest, ClientFileReaderKeepsRuntimeFieldsAndEngineFallback)
 {
     const std::string path = "kv-offset-map-runtime.conf";

@@ -32,7 +32,7 @@
 
 namespace kv {
 
-bool TryParseInferenceEngine(const std::string& value, InferenceEngine& engine);
+Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine);
 Status ParseNamespaceValueSizes(const std::string& value,
                                 std::unordered_map<std::string, std::size_t>& outSizes,
                                 std::vector<std::string>* outOrder = nullptr);

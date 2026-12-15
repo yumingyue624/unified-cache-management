@@ -172,12 +172,11 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
             auto status = ParseOffsetAlignment(value, config.offsetAlignmentBytes);
             if (!status.ok()) { return status; }
         } else if (key == "inference.engine") {
-            if (!TryParseInferenceEngine(value, config.keyResolution.engine)) {
+            auto status = ParseInferenceEngine(value, config.keyResolution.engine);
+            if (!status.ok()) {
                 config.keyResolution.engine = InferenceEngine::GENERIC;
-                KV_WARN(
-                    "Unrecognized inference.engine='{}'; using generic key handling "
-                    "without namespace field extraction",
-                    value);
+                KV_WARN("{}; using generic key handling without namespace field extraction",
+                        status.message);
             }
         } else if (key.rfind("model.", 0) == 0) {
             auto status = modelParser.ParseField(key, value, config.modelConfig);

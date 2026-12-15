@@ -54,7 +54,8 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
         const auto key = kv::TrimConfigValue(line.substr(0, pos));
         const auto value = kv::TrimConfigValue(line.substr(pos + 1));
         if (key == "inference.engine") {
-            if (!kv::TryParseInferenceEngine(value, config.keyResolution.engine)) {
+            auto status = kv::ParseInferenceEngine(value, config.keyResolution.engine);
+            if (!status.ok()) {
                 config.keyResolution.engine = kv::InferenceEngine::GENERIC;
             }
         } else if (key == "client.namespace_value_sizes") {

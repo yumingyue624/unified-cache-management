@@ -26,7 +26,7 @@
 
 namespace kv {
 
-bool TryParseInferenceEngine(const std::string& value, InferenceEngine& engine)
+Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine)
 {
     if (value == "vllm_ascend") {
         engine = InferenceEngine::VLLM_ASCEND;
@@ -35,9 +35,10 @@ bool TryParseInferenceEngine(const std::string& value, InferenceEngine& engine)
     } else if (value == "generic") {
         engine = InferenceEngine::GENERIC;
     } else {
-        return false;
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "Unrecognized inference.engine='" + value + "'");
     }
-    return true;
+    return Status::OK();
 }
 
 Status ParseOffsetAlignment(const std::string& value, int& alignmentBytes)
