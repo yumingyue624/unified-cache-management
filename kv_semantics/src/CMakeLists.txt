@@ -3,9 +3,9 @@ find_package(Threads REQUIRED)
 add_subdirectory(common/runtime)
 
 set(KV_LAYOUT_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_config_parser.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/model_spec.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_offset_map.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/model_config_parser.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/model_spec.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/kv_offset_map.cc
 )
 set(KV_PARSER_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/trans
@@ -16,25 +16,22 @@ add_library(kv_layout OBJECT ${KV_LAYOUT_SOURCES})
 target_include_directories(kv_layout
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/layout
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
         ${KV_PARSER_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
 set_target_properties(kv_layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(kv_ns_size_tool
-    common/utils/kv_ns_size_cli.cc
+    common/layout/kv_ns_size_cli.cc
     common/utils/parser_common.cc
 )
 target_include_directories(kv_ns_size_tool PRIVATE ${KV_PARSER_INCLUDE_DIRS})
 target_link_libraries(kv_ns_size_tool PRIVATE kv_layout)
 
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
-list(REMOVE_ITEM KV_COMMON_SOURCES
-    ${KV_LAYOUT_SOURCES}
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils/kv_ns_size_cli.cc
-)
 file(GLOB KV_TRANSPORT_SOURCES CONFIGURE_DEPENDS
     trans/*.cc
     trans/buffer/*.cc

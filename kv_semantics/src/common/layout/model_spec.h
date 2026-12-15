@@ -24,50 +24,14 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 #include "kv_types.h"
 
 namespace kv {
-
-struct VllmModelOptions {
-    std::string deviceType{"a5"};
-    // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
-    std::uint32_t numSpeculativeTokens{0};
-    // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).
-    std::string mambaCacheDtype{"auto"};
-    std::uint64_t layerwiseMaxTransferBytes{0};
-};
-
-struct SglangModelOptions {
-    std::string attentionBackend{"flashmla"};
-    std::string kvLayout;
-    std::string draftKvDtype;
-    bool enableEncoderSwaBoundedReplay{false};
-};
-
-struct KvModelConfig {
-    std::string name;
-    std::string baseKvns;
-    std::uint32_t blockSize{0};
-    std::string kvCacheDtype;
-    std::string indexerKvDtype;
-    std::uint32_t ppSize{1};
-    std::vector<std::uint32_t> ppLayerCounts;
-    std::uint32_t tpSize{1};
-    bool useLayerwise{true};
-
-    // Physical MTP layers included in storage, independent of speculative token count.
-    std::uint32_t mtpLayers{0};
-
-    VllmModelOptions vllm;
-    SglangModelOptions sglang;
-
-    bool Enabled() const noexcept { return !name.empty(); }
-};
 
 // vLLM-Ascend capability and layout metadata for a built-in model.
 struct VllmEngineSpec {
@@ -124,9 +88,14 @@ struct ModelGeometrySpec {
     std::optional<SglangEngineSpec> sglang;
 };
 
-// Ignore unrelated client attributes. Without model.* fields the layout stays disabled.
-Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::string>& attrs,
-                                 InferenceEngine engine, KvModelConfig& modelConfig);
+using KvClientConfigFieldHandler =
+    std::function<void(const std::string& key, const std::string& value)>;
+
+// Reads layout fields and forwards other fields to the runtime's config parser, if supplied.
+// Unrecognized inference.engine values also reach the handler so the runtime can log its fallback.
+Status ReadKvClientConfigFile(const std::string& configPath, KvClientConfig& outConfig,
+                              const KvClientConfigFieldHandler& handleField = {},
+                              std::vector<std::string>* outManualOrder = nullptr);
 
 // Resolves a built-in model spec and validates requested engine capabilities.
 // Returns StatusCode::UNSUPPORTED when the model, engine, or requested capability is unsupported.

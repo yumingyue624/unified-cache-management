@@ -21,16 +21,15 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  * */
-#include <utility>
+#include <fstream>
+#include <string_view>
 #include "model_spec.h"
 #include "parser_common.h"
 
 namespace kv {
-
 namespace {
 
-Status ParseModelConfigField(const std::string& key, const std::string& val,
-                             KvModelConfig& modelConfig)
+Status ParseModelConfigKey(std::string_view key, const std::string& val, KvModelConfig& modelConfig)
 {
     // Common model.* keys.
     if (key == "model.name") {
@@ -146,11 +145,98 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
     }
 
     return Status::Error(StatusCode::INVALID_ARGUMENT,
-                         "unrecognized model configuration key: " + key);
+                         "unrecognized model configuration key: " + std::string(key));
 }
 
-Status ValidateModelConfig(const KvModelConfig& model)
+Status ParseNamespaceValueSizes(const std::string& value,
+                                std::unordered_map<std::string, std::size_t>& outSizes,
+                                std::vector<std::string>* outOrder)
 {
+    for (const auto& entry : SplitConfigValue(value, ',')) {
+        const auto pos = entry.rfind(':');
+        const auto namespaceName = TrimConfigValue(entry.substr(0, pos));
+        std::size_t bytes = 0;
+        if (pos == std::string::npos || namespaceName.empty() ||
+            !TryParseConfigInteger(TrimConfigValue(entry.substr(pos + 1)), bytes) || bytes == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid namespace size: " + entry);
+        }
+        if (!outSizes.emplace(namespaceName, bytes).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "duplicate namespace: " + namespaceName);
+        }
+        if (outOrder != nullptr) { outOrder->push_back(namespaceName); }
+    }
+    return Status::OK();
+}
+
+}  // namespace
+
+Status ReadKvClientConfigFile(const std::string& configPath, KvClientConfig& outConfig,
+                              const KvClientConfigFieldHandler& handleField,
+                              std::vector<std::string>* outManualOrder)
+{
+    std::ifstream file(configPath);
+    if (!file.is_open()) {
+        return Status::Error(StatusCode::NOT_FOUND, "failed to open config file: " + configPath);
+    }
+
+    outConfig = KvClientConfig{};
+    if (outManualOrder != nullptr) { outManualOrder->clear(); }
+    bool hasModelConfig = false;
+    bool hasVllmConfig = false;
+    bool hasSglangConfig = false;
+
+    std::string line;
+    while (std::getline(file, line)) {
+        const std::string trimmed = TrimConfigValue(line);
+        if (trimmed.empty() || trimmed[0] == '#') { continue; }
+        const std::size_t eq = trimmed.find('=');
+        if (eq == std::string::npos) { continue; }
+        const std::string key = TrimConfigValue(trimmed.substr(0, eq));
+        const std::string val = TrimConfigValue(trimmed.substr(eq + 1));
+
+        if (key == "inference.engine") {
+            if (val == "vllm_ascend") {
+                outConfig.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+            } else if (val == "sglang") {
+                outConfig.keyResolution.engine = InferenceEngine::SGLANG;
+            } else {
+                outConfig.keyResolution.engine = InferenceEngine::GENERIC;
+                if (val != "generic" && handleField) { handleField(key, val); }
+            }
+            continue;
+        }
+        if (key == "client.offset_alignment") {
+            if (!TryParseConfigInteger(val, outConfig.offsetAlignmentBytes) ||
+                outConfig.offsetAlignmentBytes < 0) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "invalid client.offset_alignment: " + val);
+            }
+            continue;
+        }
+        if (key == "client.namespace_value_sizes") {
+            auto status =
+                ParseNamespaceValueSizes(val, outConfig.namespaceValueSizes, outManualOrder);
+            if (!status.ok()) { return status; }
+            continue;
+        }
+
+        if (key.rfind("model.", 0) == 0) {
+            hasModelConfig = true;
+            if (key.rfind("model.vllm.", 0) == 0) {
+                hasVllmConfig = true;
+            } else if (key.rfind("model.sglang.", 0) == 0) {
+                hasSglangConfig = true;
+            }
+            auto status = ParseModelConfigKey(key, val, outConfig.modelConfig);
+            if (!status.ok()) { return status; }
+            continue;
+        }
+        if (handleField) { handleField(key, val); }
+    }
+
+    if (!hasModelConfig) { return Status::OK(); }
+    const auto& model = outConfig.modelConfig;
     if (model.ppSize > 1 && model.ppLayerCounts.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.pp_layer_counts is required when model.pp_size > 1");
@@ -159,44 +245,24 @@ Status ValidateModelConfig(const KvModelConfig& model)
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.pp_layer_counts length must match model.pp_size");
     }
+    const auto engine = outConfig.keyResolution.engine;
     if (!model.Enabled()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.name is required when model.* configuration keys are set");
     }
-    return Status::OK();
-}
-
-}  // namespace
-
-Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::string>& attrs,
-                                 InferenceEngine engine, KvModelConfig& modelConfig)
-{
-    KvModelConfig model;
-    bool hasModelFields = false;
-    for (const auto& [key, value] : attrs) {
-        if (key.rfind("model.", 0) != 0) { continue; }
-        hasModelFields = true;
-        if (engine != InferenceEngine::VLLM_ASCEND && engine != InferenceEngine::SGLANG) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "model.* layout configuration requires inference.engine=vllm_ascend or sglang");
-        }
-        if (engine == InferenceEngine::VLLM_ASCEND && key.rfind("model.sglang.", 0) == 0) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 key + " cannot be set when inference.engine=vllm_ascend");
-        }
-        if (engine == InferenceEngine::SGLANG && key.rfind("model.vllm.", 0) == 0) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 key + " cannot be set when inference.engine=sglang");
-        }
-        auto status = ParseModelConfigField(key, value, model);
-        if (!status.ok()) { return status; }
+    if (engine == InferenceEngine::VLLM_ASCEND && hasSglangConfig) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.sglang.* keys cannot be set when inference.engine=vllm_ascend");
     }
-    if (hasModelFields) {
-        auto status = ValidateModelConfig(model);
-        if (!status.ok()) { return status; }
+    if (engine == InferenceEngine::SGLANG && hasVllmConfig) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.vllm.* keys cannot be set when inference.engine=sglang");
     }
-    modelConfig = std::move(model);
+    if (engine != InferenceEngine::VLLM_ASCEND && engine != InferenceEngine::SGLANG) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.* layout configuration requires inference.engine=vllm_ascend "
+                             "or sglang");
+    }
     return Status::OK();
 }
 
