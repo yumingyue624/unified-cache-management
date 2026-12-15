@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 #include "kv_types.h"
+#include "model_spec.h"
 
 namespace kv {
 
