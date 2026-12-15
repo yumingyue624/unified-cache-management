@@ -137,10 +137,8 @@ Status KvClientImpl::Init(const KvClientConfig& config)
         }
     }
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
-    if (config.modelConfig.Enabled()) {
-        auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps);
-        if (!layoutStatus.ok()) { return layoutStatus; }
-    }
+    auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps);
+    if (!layoutStatus.ok()) { return layoutStatus; }
     auto offsetStatus =
         taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, std::move(offsetMaps));
     if (!offsetStatus.ok()) { return offsetStatus; }

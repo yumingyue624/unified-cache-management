@@ -44,7 +44,6 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
     if (!file.is_open()) {
         return kv::Status::Error(kv::StatusCode::NOT_FOUND, "failed to open config file: " + path);
     }
-    kv::ModelConfigParser parser;
     std::string line;
     while (std::getline(file, line)) {
         line = kv::TrimConfigValue(line);
@@ -55,9 +54,7 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
         const auto value = kv::TrimConfigValue(line.substr(pos + 1));
         if (key == "inference.engine") {
             auto status = kv::ParseInferenceEngine(value, config.keyResolution.engine);
-            if (!status.ok()) {
-                config.keyResolution.engine = kv::InferenceEngine::GENERIC;
-            }
+            if (!status.ok()) { config.keyResolution.engine = kv::InferenceEngine::GENERIC; }
         } else if (key == "client.namespace_value_sizes") {
             auto status =
                 kv::ParseNamespaceValueSizes(value, config.namespaceValueSizes, &manualOrder);
@@ -66,26 +63,31 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
             auto status = kv::ParseOffsetAlignment(value, config.offsetAlignmentBytes);
             if (!status.ok()) { return status; }
         } else if (key.rfind("model.", 0) == 0) {
-            auto status = parser.ParseField(key, value, config.modelConfig);
-            if (!status.ok()) { return status; }
+            config.attrs[key] = value;
         }
     }
-    return parser.Validate(config.keyResolution.engine, config.modelConfig);
+    return kv::Status::OK();
 }
 
 kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
                                  const std::vector<std::string>& manualOrder,
                                  std::vector<std::pair<std::string, std::size_t>>& ordered)
 {
+    const auto engine = config.keyResolution.engine;
+    kv::KvModelConfig model;
+    auto status = kv::BuildModelConfigFromAttrs(config.attrs, engine, model);
+    if (!status.ok()) { return status; }
+    if (!model.Enabled()) {
+        return kv::Status::Error(kv::StatusCode::INVALID_ARGUMENT, "model.name is not configured");
+    }
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     for (const auto& name : manualOrder) {
-        auto status = kv::RegisterNamespaceSize(sizes, kv::HashNamespace(name), name,
-                                                config.namespaceValueSizes.at(name));
+        status = kv::RegisterNamespaceSize(sizes, kv::HashNamespace(name), name,
+                                           config.namespaceValueSizes.at(name));
         if (!status.ok()) { return status; }
     }
     std::vector<kv::NamespaceSlicePlan> plans;
-    const auto engine = config.keyResolution.engine;
-    auto status = kv::ComputeModelLayout(engine, config.modelConfig, plans);
+    status = kv::ComputeModelLayout(engine, model, plans);
     if (!status.ok()) { return status; }
     std::unordered_set<std::uint32_t> emitted;
     for (const auto& plan : plans) {
@@ -104,7 +106,7 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
         ordered.emplace_back(plan.namespaceName, bytes);
     }
     if (engine == kv::InferenceEngine::SGLANG) {
-        const auto& name = config.modelConfig.baseKvns;
+        const auto& name = model.baseKvns;
         const auto id = kv::HashNamespace(name);
         status = kv::RegisterNamespaceSize(sizes, id, name, kv::kSglangWarmupObjectBytes);
         if (!status.ok()) { return status; }
@@ -163,11 +165,6 @@ int main(int argc, char** argv)
     auto status = LoadToolConfig(configPath, clientConfig, manualOrder);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
-        return 1;
-    }
-
-    if (!clientConfig.modelConfig.Enabled()) {
-        std::cerr << "Error: model.name is not configured in " << configPath << "\n";
         return 1;
     }
 

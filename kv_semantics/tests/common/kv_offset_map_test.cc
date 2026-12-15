@@ -814,7 +814,7 @@ TEST(KvOffsetMapTest, ClientFileReaderKeepsRuntimeFieldsAndEngineFallback)
     EXPECT_EQ(config.namespaceValueSizes.at("second"), 256U);
     EXPECT_EQ(config.offsetAlignmentBytes, 0);
     EXPECT_EQ(config.timeoutMs, 1000U);
-    EXPECT_FALSE(config.modelConfig.Enabled());
+    EXPECT_EQ(config.attrs.count("model.name"), 0U);
 
     for (const auto* field :
          {"client.offset_alignment=-1", "client.offset_alignment=512x",
@@ -836,54 +836,45 @@ TEST(KvOffsetMapTest, ManualNamespaceSizesKeepFileOrderAcrossLines)
     EXPECT_EQ(sizes.at("tenant:first"), 512U);
 }
 
-TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
+TEST(KvOffsetMapTest, RejectsInvalidFinalAttributesDuringLayoutInitialization)
 {
     const std::string path = "kv-offset-map-config-test.conf";
-
-    // Cross-engine key mismatch rejected (model.sglang.* with inference.engine=vllm_ascend).
-    {
-        std::ofstream file(path);
-        file << "inference.engine=vllm_ascend\n"
-             << "model.name=glm-5.2\n"
-             << "model.base_kvns=tenant-a\n"
-             << "model.block_size=128\n"
-             << "model.kv_cache_dtype=c8\n"
-             << "model.sglang.attention_backend=flashmla\n";
-    }
     KvClientConfig cfg;
-    EXPECT_EQ(KvClientConfig::LoadFromFile(path, cfg).code, StatusCode::INVALID_ARGUMENT);
-
-    // Missing model.name when other model.* keys are present is rejected.
-    {
-        std::ofstream file(path);
-        file << "inference.engine=vllm_ascend\n"
-             << "model.block_size=128\n";
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    for (const auto* fields :
+         {"model.block_size=128\n",
+          "model.name=glm-5.2\nmodel.block_size=128\nmodel.block_size=bad\n",
+          "model.name=glm-5.2\nmodel.sglang.attention_backend=flashmla\n",
+          "model.name=glm-5.2\nmodel.pp_size=2\n", "model.name=glm-5.2\nmodel.unknown=1\n"}) {
+        std::ofstream(path) << "inference.engine=vllm_ascend\n" << fields;
+        ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
+        EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps).code, StatusCode::INVALID_ARGUMENT)
+            << fields;
+        EXPECT_TRUE(maps.empty());
     }
-    EXPECT_EQ(KvClientConfig::LoadFromFile(path, cfg).code, StatusCode::INVALID_ARGUMENT);
-
-    // Valid partitioned config parses cleanly.
-    {
-        std::ofstream file(path);
-        file << "inference.engine=vllm_ascend\n"
-             << "client.offset_alignment=512\n"
-             << "model.name=glm-5.2\n"
-             << "model.base_kvns=tenant-a\n"
-             << "model.block_size=128\n"
-             << "model.kv_cache_dtype=c8\n"
-             << "model.pp_size=2\n"
-             << "model.pp_layer_counts=40,38\n"
-             << "model.use_layerwise=true\n"
-             << "model.mtp_layers=1\n";
-    }
-    ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
-    EXPECT_TRUE(cfg.modelConfig.Enabled());
-    EXPECT_EQ(cfg.modelConfig.name, "glm-5.2");
-    EXPECT_EQ(cfg.modelConfig.mtpLayers, 1U);
-    ASSERT_EQ(cfg.modelConfig.ppLayerCounts.size(), 2U);
-    EXPECT_EQ(cfg.modelConfig.ppLayerCounts[0], 40U);
-    EXPECT_EQ(cfg.modelConfig.ppLayerCounts[1], 38U);
-
     std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, InitializesMapsFromFinalAttributesRegardlessOfFieldOrder)
+{
+    const std::string path = "kv-offset-map-attrs.conf";
+    std::ofstream(path) << "model.name=glm-5.2\nmodel.block_size=bad\nmodel.block_size=128\n"
+                        << "model.base_kvns=tenant-a\nmodel.kv_cache_dtype=c8\n"
+                        << "model.indexer_kv_dtype=int8\nmodel.use_layerwise=true\n"
+                        << "model.pp_layer_counts=40,38\nmodel.pp_size=2\nmodel.mtp_layers=1\n"
+                        << "inference.engine=vllm_ascend\n";
+    KvClientConfig cfg;
+    auto status = KvClientConfig::LoadFromFile(path, cfg);
+    std::remove(path.c_str());
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_EQ(cfg.attrs.at("model.block_size"), "128");
+    EXPECT_EQ(cfg.attrs.at("model.pp_layer_counts"), "40,38");
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    status = InitModelOffsetMaps(cfg, sizes, maps);
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_FALSE(maps.empty());
 }
 
 TEST(KvOffsetMapTest, ValidatesWarmupAndKeepsAdditionalNamespaces)
@@ -918,7 +909,14 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     KvClientConfig clientCfg;
     clientCfg.keyResolution.engine = InferenceEngine::SGLANG;
     clientCfg.offsetAlignmentBytes = kTestOffsetAlignment;
-    clientCfg.modelConfig = MakeGlm52SglangConfig();
+    clientCfg.attrs = {
+        {"model.name",                     "glm-5.2" },
+        {"model.base_kvns",                "tenant-a"},
+        {"model.block_size",               "64"      },
+        {"model.kv_cache_dtype",           "fp8_e4m3"},
+        {"model.indexer_kv_dtype",         "fp8_e4m3"},
+        {"model.sglang.attention_backend", "flashmla"}
+    };
 
     std::unordered_map<std::uint32_t, std::size_t> valueSizes;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;

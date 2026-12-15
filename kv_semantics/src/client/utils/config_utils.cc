@@ -29,7 +29,6 @@
 #include <utility>
 #include <vector>
 #include "logger.h"
-#include "model_spec.h"
 #include "parser_common.h"
 #include "status_utils.h"
 
@@ -141,7 +140,6 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
     config = KvClientConfig{};
     std::unordered_map<NodeId, NodeInfo> asuInfos;
     std::vector<std::pair<std::string, std::string>> transportFields;
-    ModelConfigParser modelParser;
     std::string line;
     while (std::getline(configFile, line)) {
         line = TrimConfigValue(line);
@@ -179,8 +177,7 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                         status.message);
             }
         } else if (key.rfind("model.", 0) == 0) {
-            auto status = modelParser.ParseField(key, value, config.modelConfig);
-            if (!status.ok()) { return status; }
+            config.attrs[key] = value;
         } else if (key == "client.useBatchIoForSingleKey" ||
                    key == "client.use_batch_io_for_single_key") {
             config.useBatchIoForSingleKey = ParseClientBool(value);
@@ -238,9 +235,6 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
             }
         }
     }
-
-    auto modelStatus = modelParser.Validate(config.keyResolution.engine, config.modelConfig);
-    if (!modelStatus.ok()) { return modelStatus; }
 
     for (auto& transportConfig : config.transportConfigs) {
         transportConfig.timeoutMs = config.timeoutMs;

@@ -100,9 +100,12 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps)
 {
     outOffsetMaps.clear();
-    if (!config.modelConfig.Enabled()) { return Status::OK(); }
-    auto status = ComputeKvOffsetMaps(config.keyResolution.engine, config.modelConfig,
-                                      config.offsetAlignmentBytes, outOffsetMaps);
+    KvModelConfig model;
+    auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
+    if (!status.ok()) { return status; }
+    if (!model.Enabled()) { return Status::OK(); }
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
+                                 outOffsetMaps);
     if (!status.ok()) { return status; }
     for (const auto& [gnsid, nsMap] : outOffsetMaps) {
         status = RegisterNamespaceSize(valueSizesByGnsid, gnsid, nsMap.namespaceName,
@@ -110,7 +113,7 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
         if (!status.ok()) { return status; }
     }
     if (config.keyResolution.engine == InferenceEngine::SGLANG) {
-        const auto& name = config.modelConfig.baseKvns;
+        const auto& name = model.baseKvns;
         return RegisterNamespaceSize(valueSizesByGnsid, HashNamespace(name), name,
                                      kSglangWarmupObjectBytes);
     }
