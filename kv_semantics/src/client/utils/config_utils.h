@@ -23,11 +23,22 @@
  * */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 #include "kv_types.h"
 
 namespace kv {
+
+bool TryParseInferenceEngine(const std::string& value, InferenceEngine& engine);
+Status ParseNamespaceValueSizes(const std::string& value,
+                                std::unordered_map<std::string, std::size_t>& outSizes,
+                                std::vector<std::string>* outOrder = nullptr);
+Status ParseOffsetAlignment(const std::string& value, int& alignmentBytes);
+Status RegisterNamespaceSize(std::unordered_map<std::uint32_t, std::size_t>& sizes,
+                             std::uint32_t gnsid, const std::string& name, std::size_t bytes);
 
 bool TryParseAsuInfoKey(const std::string& key, NodeId& nodeId);
 bool TryGetTransportAttrKey(const std::string& key, std::string& attrKey);

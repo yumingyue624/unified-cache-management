@@ -24,11 +24,12 @@
 #include "config_utils.h"
 #include <algorithm>
 #include <cctype>
+#include <fstream>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include "model_spec.h"
 #include "logger.h"
+#include "model_spec.h"
 #include "parser_common.h"
 #include "status_utils.h"
 
@@ -131,9 +132,26 @@ NodeEndpoint ParseClientViewEndpoint(const std::string& value)
 
 Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfig& config)
 {
+    std::ifstream configFile{configPath};
+    if (!configFile.is_open()) {
+        const auto message = "failed to open asu client config, path=" + configPath;
+        return ASU_LOG_ERROR_STATUS(StatusCode::NOT_FOUND, message);
+    }
+
+    config = KvClientConfig{};
     std::unordered_map<NodeId, NodeInfo> asuInfos;
     std::vector<std::pair<std::string, std::string>> transportFields;
-    const auto handleField = [&](const std::string& key, const std::string& value) {
+    ModelConfigParser modelParser;
+    std::string line;
+    while (std::getline(configFile, line)) {
+        line = TrimConfigValue(line);
+        if (line.empty() || line[0] == '#') { continue; }
+
+        const auto pos = line.find('=');
+        if (pos == std::string::npos) { continue; }
+
+        const auto key = TrimConfigValue(line.substr(0, pos));
+        const auto value = TrimConfigValue(line.substr(pos + 1));
         if (key == "client.clientId" || key == "client.client_id") {
             config.clientId = value;
         } else if (key == "client.maxInflightTasks" || key == "client.max_inflight_tasks") {
@@ -147,11 +165,23 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
             const auto waitTimeoutMs = ParseConfigUint64(value);
             config.defaultWaitTimeoutMs = waitTimeoutMs;
             config.timeoutMs = waitTimeoutMs;
+        } else if (key == "client.namespace_value_sizes") {
+            auto status = ParseNamespaceValueSizes(value, config.namespaceValueSizes);
+            if (!status.ok()) { return status; }
+        } else if (key == "client.offset_alignment") {
+            auto status = ParseOffsetAlignment(value, config.offsetAlignmentBytes);
+            if (!status.ok()) { return status; }
         } else if (key == "inference.engine") {
-            KV_WARN(
-                "Unrecognized inference.engine='{}'; using generic key handling "
-                "without namespace field extraction",
-                value);
+            if (!TryParseInferenceEngine(value, config.keyResolution.engine)) {
+                config.keyResolution.engine = InferenceEngine::GENERIC;
+                KV_WARN(
+                    "Unrecognized inference.engine='{}'; using generic key handling "
+                    "without namespace field extraction",
+                    value);
+            }
+        } else if (key.rfind("model.", 0) == 0) {
+            auto status = modelParser.ParseField(key, value, config.modelConfig);
+            if (!status.ok()) { return status; }
         } else if (key == "client.useBatchIoForSingleKey" ||
                    key == "client.use_batch_io_for_single_key") {
             config.useBatchIoForSingleKey = ParseClientBool(value);
@@ -208,13 +238,10 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 transportFields.emplace_back(attrKey, value);
             }
         }
-    };
-    const auto status = ReadKvClientConfigFile(configPath, config, handleField);
-    if (status.code == StatusCode::NOT_FOUND) {
-        const auto message = "failed to open asu client config, path=" + configPath;
-        return ASU_LOG_ERROR_STATUS(StatusCode::NOT_FOUND, message);
     }
-    if (!status.ok()) { return status; }
+
+    auto modelStatus = modelParser.Validate(config.keyResolution.engine, config.modelConfig);
+    if (!modelStatus.ok()) { return modelStatus; }
 
     for (auto& transportConfig : config.transportConfigs) {
         transportConfig.timeoutMs = config.timeoutMs;

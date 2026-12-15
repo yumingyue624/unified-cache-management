@@ -26,23 +26,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 #include "kv_types.h"
+#include "model_layout.h"
 
 namespace kv {
-
-// sglang v0.5.23 MooncakeStore.__init__ unconditionally puts/gets a 4096-byte warmup object on
-// baseKvns (no _cp/_pp/_pool suffix). Shared by kv_ns_size_tool and InitModelOffsetMaps.
-constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
-
-// Unified intermediate representation emitted by Layer 2 transport-path expanders.
-struct NamespaceSlicePlan {
-    std::string namespaceName;
-    std::vector<std::uint64_t> sliceLengths;
-};
 
 // Single full-slice entry inside a NamespaceOffsetMap (O(1) hot-path lookup).
 struct OffsetMapEntry {
@@ -73,14 +62,9 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                            std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
 
-// Client Init helper: builds model offset maps, cross-checks and populates valueSizesByGnsid,
-// and auto-registers SGLang's 4096-byte baseKvns warmup passthrough when not overridden.
-// When outOrderedValueSizes is non-null, appends the ordered (namespace, value_size) entries
-// produced by the model layout and SGLang warmup registration (for CLI/Init parity).
-Status InitModelOffsetMaps(
-    const KvClientConfig& config, std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
-    std::vector<std::pair<std::string, std::size_t>>* outOrderedValueSizes = nullptr);
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps);
 
 // Stateless per-batch O(1) offset aligner with gnsid caching and non-model warmup passthrough.
 // Keeps offset map lookup, exact slice-length verification, and 24-bit wire cap self-contained.
@@ -94,8 +78,5 @@ struct OffsetMapAligner {
 
     Status AlignEntry(std::uint32_t gnsid, std::uint32_t& offset, std::uint64_t length);
 };
-
-// Computes the 32-bit gnsid for a resolved namespace string (matches KeyResolver's XXH32 hash).
-std::uint32_t ComputeNamespaceGnsid(std::string_view kvns);
 
 }  // namespace kv

@@ -5,7 +5,7 @@ add_subdirectory(common/runtime)
 set(KV_LAYOUT_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/model_config_parser.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/model_spec.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/kv_offset_map.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/layout/model_layout.cc
 )
 set(KV_PARSER_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/trans
@@ -20,15 +20,20 @@ target_include_directories(kv_layout
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
         ${KV_PARSER_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
 )
 set_target_properties(kv_layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(kv_ns_size_tool
-    common/layout/kv_ns_size_cli.cc
+    ../tools/kv_ns_size_cli.cc
+    client/utils/config_parser.cc
+    client/key_resolver.cc
     common/utils/parser_common.cc
 )
-target_include_directories(kv_ns_size_tool PRIVATE ${KV_PARSER_INCLUDE_DIRS})
+target_include_directories(kv_ns_size_tool PRIVATE
+    ${KV_PARSER_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/third_party/xxhash
+)
 target_link_libraries(kv_ns_size_tool PRIVATE kv_layout)
 
 file(GLOB KV_COMMON_SOURCES CONFIGURE_DEPENDS common/utils/*.cc)
@@ -147,6 +152,7 @@ if(BUILD_KV_CLIENT_PROVIDER_AIV)
 endif()
 
 file(GLOB_RECURSE KV_CLIENT_SOURCES CONFIGURE_DEPENDS client/*.cc)
+list(APPEND KV_CLIENT_SOURCES common/layout/kv_offset_map.cc)
 add_library(kv_client SHARED ${KV_CLIENT_SOURCES})
 target_include_directories(kv_client
     PUBLIC
@@ -168,6 +174,15 @@ target_compile_definitions(kv_client PRIVATE SPDLOG_FMT_EXTERNAL)
 set_target_properties(kv_client kv_transport PROPERTIES INSTALL_RPATH "$ORIGIN")
 install(TARGETS kv_client kv_transport
         LIBRARY DESTINATION "${KV_CLIENT_INSTALL_LIBDIR}" COMPONENT ucm)
+
+if(PROJECT_NAME STREQUAL "kv_semantics")
+    set(KV_TOOL_INSTALL_DIR "${CMAKE_INSTALL_BINDIR}")
+else()
+    set(KV_TOOL_INSTALL_DIR "${KV_CLIENT_INSTALL_LIBDIR}")
+endif()
+install(TARGETS kv_ns_size_tool RUNTIME DESTINATION "${KV_TOOL_INSTALL_DIR}" COMPONENT ucm)
+install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
+        DESTINATION "${KV_TOOL_INSTALL_DIR}" COMPONENT ucm)
 
 if(BUILD_MOONCAKE_PLUGIN)
     # find_path skips the prefix search when its cache entry is empty.
@@ -193,9 +208,3 @@ if(BUILD_MOONCAKE_PLUGIN)
     install(FILES ../kv_test/mooncake.env.example
             DESTINATION "${KV_CLIENT_INSTALL_LIBDIR}" COMPONENT ucm)
 endif()
-install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ${INSTALL_REL_PATH} COMPONENT ucm)
-install(TARGETS kv_ns_size_tool RUNTIME DESTINATION ucm/store/asu COMPONENT ucm)
-install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
-        DESTINATION kv_semantics/scripts COMPONENT ucm)
-install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
-        DESTINATION ucm/store/asu COMPONENT ucm)

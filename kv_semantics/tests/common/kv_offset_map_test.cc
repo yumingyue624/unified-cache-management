@@ -36,6 +36,7 @@
 #include "kv_types.h"
 #include "model_spec.h"
 #include "task/task_manager.h"
+#include "utils/config_utils.h"
 
 namespace kv::test {
 namespace {
@@ -106,6 +107,19 @@ std::vector<std::uint32_t> GlmVllmSlices(std::uint32_t first, std::uint32_t last
         }
     }
     return lengths;
+}
+
+TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesClientWithAndWithoutPadding)
+{
+    const NamespaceSlicePlan plan{"ns", {256, 1024, 17}};
+    for (const auto alignment : {0U, 512U, 1024U}) {
+        std::size_t bytes = 0;
+        ASSERT_TRUE(ComputeNamespaceSize(plan, alignment, bytes).ok());
+        std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+        ASSERT_TRUE(BuildOffsetMaps({plan}, alignment, maps).ok());
+        EXPECT_EQ(bytes, maps.at(HashNamespace("ns")).valueSizeBytes);
+        EXPECT_EQ(bytes, (alignment == 0 ? 256U : alignment) + 1024U + 17U);
+    }
 }
 
 TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
@@ -773,6 +787,42 @@ TEST(KvOffsetMapTest, BuildOffsetMapsRejectsZeroLengthOverflowAndDuplicateNamesp
               StatusCode::INVALID_ARGUMENT);
 }
 
+TEST(KvOffsetMapTest, ClientFileReaderKeepsRuntimeFieldsAndEngineFallback)
+{
+    const std::string path = "kv-offset-map-runtime.conf";
+    KvClientConfig config;
+    std::ofstream(path) << "  # comment\nclient.client_id = 42\ninference.engine = unknown\n"
+                        << "client.namespace_value_sizes = tenant:first : 512, , second:256,\n"
+                        << "client.offset_alignment=0\nwaitTimeoutMs=1000\n";
+    ASSERT_TRUE(KvClientConfig::LoadFromFile(path, config).ok());
+    EXPECT_EQ(config.clientId, "42");
+    EXPECT_EQ(config.keyResolution.engine, InferenceEngine::GENERIC);
+    EXPECT_EQ(config.namespaceValueSizes.at("tenant:first"), 512U);
+    EXPECT_EQ(config.namespaceValueSizes.at("second"), 256U);
+    EXPECT_EQ(config.offsetAlignmentBytes, 0);
+    EXPECT_EQ(config.timeoutMs, 1000U);
+    EXPECT_FALSE(config.modelConfig.Enabled());
+
+    for (const auto* field :
+         {"client.offset_alignment=-1", "client.offset_alignment=512x",
+          "client.namespace_value_sizes=a:0", "client.namespace_value_sizes=a:512,a:1024"}) {
+        std::ofstream(path) << field << "\n";
+        EXPECT_EQ(KvClientConfig::LoadFromFile(path, config).code, StatusCode::INVALID_ARGUMENT)
+            << field;
+    }
+    std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, ManualNamespaceSizesKeepFileOrderAcrossLines)
+{
+    std::unordered_map<std::string, std::size_t> sizes;
+    std::vector<std::string> order;
+    ASSERT_TRUE(ParseNamespaceValueSizes("z:1024, tenant:first : 512", sizes, &order).ok());
+    ASSERT_TRUE(ParseNamespaceValueSizes("a:256", sizes, &order).ok());
+    EXPECT_EQ(order, (std::vector<std::string>{"z", "tenant:first", "a"}));
+    EXPECT_EQ(sizes.at("tenant:first"), 512U);
+}
+
 TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
 {
     const std::string path = "kv-offset-map-config-test.conf";
@@ -820,55 +870,32 @@ TEST(KvOffsetMapTest, ConfigParserEnforcesEngineIsolationAndRequiredModelName)
     EXPECT_EQ(cfg.modelConfig.ppLayerCounts[0], 40U);
     EXPECT_EQ(cfg.modelConfig.ppLayerCounts[1], 38U);
 
-    // CLI loader parses client.namespace_value_sizes and shares InitModelOffsetMaps conflict check:
-    // conflicting manual warmup override (tenant-a:8192) is rejected identically by CLI & Init.
+    std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, ValidatesWarmupAndKeepsAdditionalNamespaces)
+{
+    const std::string path = "kv-offset-map-warmup.conf";
+    KvClientConfig cfg;
+    std::unordered_map<std::uint32_t, std::size_t> manualSizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
     {
         std::ofstream file(path);
-        file << "inference.engine=sglang\n"
-             << "client.offset_alignment=512\n"
-             << "client.namespace_value_sizes=tenant-a:8192\n"
-             << "model.name=glm-5.2\n"
-             << "model.base_kvns=tenant-a\n"
-             << "model.block_size=64\n"
-             << "model.kv_cache_dtype=fp8_e4m3\n";
+        file << "inference.engine=sglang\nclient.namespace_value_sizes=tenant-a:8192\n"
+             << "model.name=glm-5.2\nmodel.base_kvns=tenant-a\nmodel.block_size=64\n"
+             << "model.kv_cache_dtype=fp8_e4m3\nmodel.indexer_kv_dtype=fp8_e4m3\n";
     }
-    KvClientConfig cliCfg;
-    std::vector<std::string> manualOrder;
-    ASSERT_TRUE(ReadKvClientConfigFile(path, cliCfg, {}, &manualOrder).ok());
-    ASSERT_EQ(manualOrder.size(), 1U);
-    EXPECT_EQ(manualOrder[0], "tenant-a");
-    EXPECT_EQ(cliCfg.namespaceValueSizes.at("tenant-a"), 8192U);
+    ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
+    manualSizes.emplace(HashNamespace("tenant-a"), cfg.namespaceValueSizes.at("tenant-a"));
+    EXPECT_EQ(InitModelOffsetMaps(cfg, manualSizes, maps).code, StatusCode::INVALID_ARGUMENT);
 
-    std::unordered_map<std::uint32_t, std::size_t> cliValueSizes;
-    cliValueSizes.emplace(HashNamespace("tenant-a"), cliCfg.namespaceValueSizes.at("tenant-a"));
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap> cliMaps;
-    std::vector<std::pair<std::string, std::size_t>> orderedValueSizes;
-    EXPECT_EQ(InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, &orderedValueSizes).code,
-              StatusCode::INVALID_ARGUMENT);
-
-    // Matching manual warmup + extra custom namespace succeeds identically in CLI & Init.
-    {
-        std::ofstream file(path);
-        file << "inference.engine=sglang\n"
-             << "client.offset_alignment=512\n"
-             << "client.namespace_value_sizes=tenant-a:4096,extra-ns:16384\n"
-             << "model.name=glm-5.2\n"
-             << "model.base_kvns=tenant-a\n"
-             << "model.block_size=64\n"
-             << "model.kv_cache_dtype=fp8_e4m3\n";
-    }
-    ASSERT_TRUE(ReadKvClientConfigFile(path, cliCfg, {}, &manualOrder).ok());
-    cliValueSizes.clear();
-    for (const auto& ns : manualOrder) {
-        cliValueSizes.emplace(HashNamespace(ns), cliCfg.namespaceValueSizes.at(ns));
-    }
-    ASSERT_TRUE(InitModelOffsetMaps(cliCfg, cliValueSizes, cliMaps, &orderedValueSizes).ok());
-    ASSERT_EQ(orderedValueSizes.size(), 3U);
-    EXPECT_EQ(orderedValueSizes[0].first, "tenant-a_k_pp0");
-    EXPECT_EQ(orderedValueSizes[1].first, "tenant-a_indexer_pp0");
-    EXPECT_EQ(orderedValueSizes[2].first, "tenant-a");
-    EXPECT_EQ(orderedValueSizes[2].second, 4096U);
-    EXPECT_EQ(cliValueSizes.at(HashNamespace("extra-ns")), 16384U);
+    manualSizes.at(HashNamespace("tenant-a")) = 4096;
+    manualSizes.emplace(HashNamespace("extra-ns"), 16384);
+    ASSERT_TRUE(InitModelOffsetMaps(cfg, manualSizes, maps).ok());
+    EXPECT_EQ(manualSizes.at(HashNamespace("tenant-a")), 4096U);
+    EXPECT_EQ(manualSizes.at(HashNamespace("extra-ns")), 16384U);
+    EXPECT_EQ(manualSizes.at(HashNamespace("tenant-a_k_pp0")), 3274752U);
+    EXPECT_EQ(manualSizes.at(HashNamespace("tenant-a_indexer_pp0")), 678656U);
 
     std::remove(path.c_str());
 }
