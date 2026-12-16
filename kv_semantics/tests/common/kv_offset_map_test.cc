@@ -122,6 +122,42 @@ TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesClientWithAndWithoutPadding)
     }
 }
 
+TEST(KvOffsetMapTest, ValidatesParsedAndDirectModelInputsBeforeExpansion)
+{
+    const auto engine = InferenceEngine::VLLM_ASCEND;
+    std::vector<NamespaceSlicePlan> plans;
+    auto cfg = MakeGlm52VllmConfig(false);
+    cfg.vllm.deviceType = "A5";
+    ASSERT_TRUE(ComputeModelLayout(engine, cfg, plans).ok());
+    cfg.vllm.deviceType = "unknown";
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::UNSUPPORTED);
+    EXPECT_TRUE(plans.empty());
+
+    for (const auto* key :
+         {"model.block_size", "model.tp_size", "model.pp_size", "model.pp_layer_counts"}) {
+        std::unordered_map<std::string, std::string> attrs = {
+            {"model.name",           "glm-5.2" },
+            {"model.base_kvns",      "tenant-a"},
+            {"model.block_size",     "128"     },
+            {"model.kv_cache_dtype", "bf16"    }
+        };
+        attrs[key] = "0";
+        auto status = BuildModelConfigFromAttrs(attrs, engine, cfg);
+        if (status.ok()) { status = ComputeModelLayout(engine, cfg, plans); }
+        EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT) << key;
+        EXPECT_NE(status.message.find(key), std::string::npos) << status.message;
+    }
+    cfg = MakeGlm52VllmConfig(false);
+    cfg.vllm.layerwiseMaxTransferBytes = 512;
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+    cfg.vllm.layerwiseMaxTransferBytes = 0;
+    cfg.kvCacheDtype.clear();
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+    cfg = MakeGlm52VllmConfig(false);
+    cfg.baseKvns.clear();
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+}
+
 TEST(KvOffsetMapTest, VllmDefaultsToBulkUnlessLayerwiseIsEnabled)
 {
     const auto engine = InferenceEngine::VLLM_ASCEND;
@@ -530,7 +566,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
         ASSERT_EQ(sizes.size(), 2U);
         const auto stride = alignment == 8192 ? 73728U : sliceBytes;
         EXPECT_EQ(sizes.at(target), 42U * stride + sliceBytes);
-        OffsetMapAligner aligner{&maps, &sizes};
+        OffsetMapAligner aligner{maps, sizes};
         BinaryKey identity{};
         for (std::uint32_t group = 2; group <= 12; ++group) {
             const auto key = CacheKey::FromString(
@@ -569,7 +605,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
     EXPECT_TRUE(mappings.empty());
     ASSERT_EQ(sizes.size(), 1U);
     EXPECT_EQ(sizes.count(HashNamespace("tenant-a_group0_pp0")), 1U);
-    OffsetMapAligner replayAligner{&maps, &sizes};
+    OffsetMapAligner replayAligner{maps, sizes};
     std::uint32_t offset = 0;
     EXPECT_EQ(
         replayAligner.AlignEntry(HashNamespace("tenant-a_group2_pp0"), offset, sliceBytes).code,
@@ -1033,7 +1069,7 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
               StatusCode::INVALID_ARGUMENT);
 
     ClientTaskManager mgr;
-    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, offsetMaps).ok());
+    mgr.ConfigureOffsets(clientCfg, valueSizes, offsetMaps);
 
     const std::uint32_t kGnsid = HashNamespace("tenant-a_k_pp0");
     const std::uint32_t idxGnsid = HashNamespace("tenant-a_indexer_pp0");
@@ -1078,7 +1114,7 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     mgr.ResetOffsets();
     std::vector<ResolvedKVBuffer> retry = {makeEntry(idxGnsid, 8448U, 8448U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(retry).code, StatusCode::INVALID_ARGUMENT);
-    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, offsetMaps).ok());
+    mgr.ConfigureOffsets(clientCfg, valueSizes, offsetMaps);
     ASSERT_TRUE(mgr.AlignWithOffsetMap(retry).ok());
     EXPECT_EQ(retry.front().offset, 8704U);
 }
@@ -1120,6 +1156,26 @@ TEST(KvOffsetMapTest, ConnectorKeysSelectTheComputedNamespaces)
     }
 }
 
+TEST(KvOffsetMapTest, RejectsNegativeAlignmentWithoutReadingAFile)
+{
+    KvClientConfig cfg;
+    cfg.offsetAlignmentBytes = -1;
+    NamespaceMappings mappings;
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps, mappings).code, StatusCode::INVALID_ARGUMENT);
+    cfg.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+    cfg.attrs = {
+        {"model.name",           "glm-5.2" },
+        {"model.base_kvns",      "tenant-a"},
+        {"model.block_size",     "128"     },
+        {"model.kv_cache_dtype", "bf16"    }
+    };
+    EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps, mappings).code, StatusCode::INVALID_ARGUMENT);
+    cfg.offsetAlignmentBytes = 0;
+    ASSERT_TRUE(InitModelOffsetMaps(cfg, sizes, maps, mappings).ok());
+}
+
 TEST(KvOffsetMapTest, InitWithoutModelKeepsManualNamespaceSizes)
 {
     NamespaceMappings mappings;
@@ -1146,7 +1202,8 @@ TEST(KvOffsetMapTest, IdentityLayoutStillValidatesSliceBoundaries)
                     0, maps)
                     .ok());
     const auto gnsid = HashNamespace("tenant-a");
-    OffsetMapAligner aligner{&maps};
+    const std::unordered_map<std::uint32_t, std::size_t> sizes;
+    OffsetMapAligner aligner{maps, sizes};
     std::uint32_t offset = 256;
     EXPECT_TRUE(aligner.AlignEntry(gnsid, offset, 768).ok());
     EXPECT_EQ(offset, 256U);

@@ -51,8 +51,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     cfg.name = "glm-5.3";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
-    ASSERT_TRUE(spec->sglang.has_value());
-    EXPECT_TRUE(spec->sglang->supportsDirectLinker);
+    EXPECT_TRUE(spec->supportsSglang);
 
     cfg.name = "glm-5.3-flash";
     cfg.useLayerwise = false;
@@ -60,7 +59,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     ASSERT_NE(spec, nullptr);
     ASSERT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry));
     EXPECT_EQ(std::get<HybridKdaDsaGeometrySpec>(spec->geometry).fullAttnLayerIds.size(), 11U);
-    EXPECT_FALSE(spec->sglang.has_value());
+    EXPECT_FALSE(spec->supportsSglang);
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
     EXPECT_EQ(spec, nullptr);
 
@@ -212,8 +211,10 @@ TEST(ModelConfigTest, RejectsMissingNameAndExplicitOptionsForAnotherEngine)
     EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).code,
               StatusCode::INVALID_ARGUMENT);
     attrs["model.name"] = "glm-5.2";
-    EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::GENERIC, model).code,
-              StatusCode::INVALID_ARGUMENT);
+    auto status = BuildModelConfigFromAttrs(attrs, InferenceEngine::GENERIC, model);
+    const ModelGeometrySpec* spec = nullptr;
+    if (status.ok()) { status = ResolveModelSpec(InferenceEngine::GENERIC, model, spec); }
+    EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT);
     attrs["model.vllm.device_type"] = "a5";
     EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).code,
               StatusCode::INVALID_ARGUMENT);
@@ -231,7 +232,10 @@ TEST(ModelConfigTest, RequiresConsistentPipelinePartition)
         {"model.pp_size", "2"      }
     };
     const auto build = [&] {
-        return BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
+        auto status = BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
+        if (!status.ok()) { return status; }
+        const ModelGeometrySpec* spec = nullptr;
+        return ResolveModelSpec(InferenceEngine::VLLM_ASCEND, model, spec);
     };
     EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
     attrs["model.pp_layer_counts"] = "78";
@@ -241,15 +245,36 @@ TEST(ModelConfigTest, RequiresConsistentPipelinePartition)
     EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
 }
 
+TEST(ModelSpecTest, ValidatesPipelineCountsForEveryModel)
+{
+    const ModelGeometrySpec* spec = nullptr;
+    KvModelConfig cfg;
+    const auto engine = InferenceEngine::VLLM_ASCEND;
+    cfg.name = "glm-5.2";
+    cfg.ppSize = 2;
+    cfg.ppLayerCounts = {78, 0};
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.ppLayerCounts = {40, 39};
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.ppSize = 1;
+    cfg.ppLayerCounts = {40};
+    cfg.name = "glm-5.3-flash";
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.name = "deepseek-v4.1-flash";
+    EXPECT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
+    cfg.ppLayerCounts = {39};
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
+              StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+}
+
 TEST(ModelConfigTest, RejectsInvalidValuesAndUnknownKeys)
 {
     KvModelConfig model;
     for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
-             {"model.block_size",                  "0"         },
              {"model.pp_size",                     "-1"        },
              {"model.tp_size",                     "4294967296"},
              {"model.pp_layer_counts",             "40,,38"    },
-             {"model.pp_layer_counts",             "40,0"      },
              {"model.mtp_layers",                  "1x"        },
              {"model.use_layerwise",               "yes"       },
              {"model.vllm.unknown",                "true"      },

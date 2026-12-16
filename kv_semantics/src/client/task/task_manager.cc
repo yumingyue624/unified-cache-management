@@ -151,18 +151,14 @@ std::size_t ClientTaskManager::CursorKeyHash::operator()(const CursorKey& key) c
     return hash ^ (key.gnsid + 0x9e3779b9U + (hash << 6) + (hash >> 2));
 }
 
-Status ClientTaskManager::ConfigureOffsets(
+void ClientTaskManager::ConfigureOffsets(
     const KvClientConfig& config, const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
     const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps)
 {
-    if (config.offsetAlignmentBytes < 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset alignment cannot be negative");
-    }
     offsetAlignmentBytes_ = config.offsetAlignmentBytes;
     engine_ = config.keyResolution.engine;
     valueSizes_ = &valueSizes;
     offsetMaps_ = &offsetMaps;
-    return Status::OK();
 }
 
 void ClientTaskManager::ResetOffsets()
@@ -228,7 +224,10 @@ Status ClientTaskManager::AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entri
 
 Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const
 {
-    OffsetMapAligner aligner{offsetMaps_, valueSizes_};
+    if (!offsetMaps_) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset maps are not configured");
+    }
+    OffsetMapAligner aligner{*offsetMaps_, *valueSizes_};
     for (auto& entry : entries) {
         auto status = aligner.AlignEntry(entry.key.gnsid, entry.offset, entry.buffer.region.size);
         if (!status.ok()) { return status; }

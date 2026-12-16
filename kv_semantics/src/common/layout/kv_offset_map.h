@@ -59,7 +59,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 
 // Full 3-layer pipeline: Layer 1 (built-in model spec) -> Layer 2 (expander) -> Layer 3 (builder).
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           int offsetAlignmentBytes,
+                           std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                            std::vector<NamespaceOffsetMap>* outOrdered = nullptr,
                            NamespaceMappings* mappings = nullptr);
@@ -72,8 +72,8 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
 // Stateless per-batch O(1) offset aligner with gnsid caching and non-model warmup passthrough.
 // Keeps offset map lookup, exact slice-length verification, and 24-bit wire cap self-contained.
 struct OffsetMapAligner {
-    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps{nullptr};
-    const std::unordered_map<std::uint32_t, std::size_t>* valueSizes{nullptr};
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps;
+    const std::unordered_map<std::uint32_t, std::size_t>& valueSizes;
     std::uint32_t lastGnsid{0};
     bool hasCachedGnsid{false};
     const NamespaceOffsetMap* activeMap{nullptr};

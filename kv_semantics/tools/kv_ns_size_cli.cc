@@ -91,6 +91,13 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
     if (!status.ok()) { return status; }
     std::unordered_set<std::uint32_t> emitted;
     for (const auto& plan : plans) {
+        for (const auto& source : plan.sources) {
+            if (sizes.count(kv::HashNamespace(source.namespaceName))) {
+                return kv::Status::Error(
+                    kv::StatusCode::INVALID_ARGUMENT,
+                    "configure " + plan.namespaceName + " instead of " + source.namespaceName);
+            }
+        }
         const auto id = kv::HashNamespace(plan.namespaceName);
         if (!emitted.insert(id).second) {
             return kv::Status::Error(

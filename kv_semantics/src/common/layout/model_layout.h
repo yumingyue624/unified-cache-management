@@ -40,8 +40,8 @@ constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 // Source ranges are expressed in bytes before offset alignment.
 struct NamespaceSource {
     std::string namespaceName;
-    std::uint32_t baseOffset;
-    std::uint32_t sourceSize;
+    std::uint64_t baseOffset;
+    std::uint64_t sourceSize;
 };
 
 struct NamespaceSlicePlan {

@@ -43,10 +43,9 @@ public:
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
     // Both tables must outlive the worker and remain stable until ResetOffsets().
-    Status ConfigureOffsets(
-        const KvClientConfig& config,
-        const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
-        const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
+    void ConfigureOffsets(const KvClientConfig& config,
+                          const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
+                          const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
     Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
     void ResetOffsets();
 

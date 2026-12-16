@@ -79,20 +79,14 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 }
 
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           int offsetAlignmentBytes,
+                           std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                            std::vector<NamespaceOffsetMap>* outOrdered, NamespaceMappings* mappings)
 {
-    if (offsetAlignmentBytes < 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "client.offset_alignment cannot be negative");
-    }
-
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
     if (!status.ok()) { return status; }
-    status = BuildOffsetMaps(plans, static_cast<std::uint32_t>(offsetAlignmentBytes), outByGnsid,
-                             outOrdered);
+    status = BuildOffsetMaps(plans, offsetAlignmentBytes, outByGnsid, outOrdered);
     if (!status.ok() || !mappings) { return status; }
 
     mappings->clear();
@@ -101,7 +95,9 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
         const auto target = HashNamespace(plan.namespaceName);
         for (const auto& source : plan.sources) {
             const auto id = HashNamespace(source.namespaceName);
-            NamespaceMapping mapping{target, source.baseOffset, source.sourceSize};
+            // BuildOffsetMaps has checked the entire value against the wire offset limit.
+            NamespaceMapping mapping{target, static_cast<std::uint32_t>(source.baseOffset),
+                                     static_cast<std::uint32_t>(source.sourceSize)};
             if (outByGnsid.count(id) || !mappings->emplace(id, mapping).second) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "conflicting source namespace: " + source.namespaceName);
@@ -118,11 +114,17 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
 {
     outOffsetMaps.clear();
     mappings.clear();
+    // Programmatic clients can bypass LoadFromFile, including in non-model mode.
+    if (config.offsetAlignmentBytes < 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "client.offset_alignment cannot be negative");
+    }
     KvModelConfig model;
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
     if (!model.Enabled()) { return Status::OK(); }
-    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model,
+                                 static_cast<std::uint32_t>(config.offsetAlignmentBytes),
                                  outOffsetMaps, nullptr, &mappings);
     if (!status.ok()) { return status; }
     for (const auto& source : mappings) {
@@ -147,22 +149,16 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
 Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
                                     std::uint64_t length)
 {
-    if (offsetMaps == nullptr) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset maps are not configured");
-    }
     if (!hasCachedGnsid || gnsid != lastGnsid) {
         lastGnsid = gnsid;
         hasCachedGnsid = true;
         activeMap = nullptr;
         passthroughLimit = 0;
-        if (const auto nsIt = offsetMaps->find(lastGnsid); nsIt != offsetMaps->end()) {
+        if (const auto nsIt = offsetMaps.find(lastGnsid); nsIt != offsetMaps.end()) {
             activeMap = &nsIt->second;
-        } else if (valueSizes != nullptr) {
-            if (const auto szIt = valueSizes->find(lastGnsid); szIt != valueSizes->end()) {
-                // Allow manually configured non-model namespaces (e.g., SGLang warmup
-                // default:4096) to pass through when accessed as a single whole object.
-                passthroughLimit = szIt->second;
-            }
+        } else if (const auto size = valueSizes.find(lastGnsid); size != valueSizes.end()) {
+            // A manually configured object such as the SGLang warmup has no slice plan.
+            passthroughLimit = size->second;
         }
     }
 
