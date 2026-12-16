@@ -435,6 +435,40 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
     return Status::OK();
 }
 
+Status AppendVllmDsv4SwaLayout(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
+                               const KvModelConfig& cfg, std::uint32_t firstGroup,
+                               std::vector<NamespaceSlicePlan>& plans)
+{
+    const auto slots = geom.kvSources.size();
+    if (slots == 0 || spec.numHiddenLayers % slots != 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid SWA group size");
+    }
+    const std::uint64_t dim = geom.headDim;
+    const auto bytesPerToken =
+        ToLower(cfg.vllm.deviceType) == "a5" ? dim + (dim / 32) * 2 : dim * 2;
+    const auto sliceBytes = bytesPerToken * cfg.blockSize;
+    const auto layers = spec.numHiddenLayers + cfg.mtpLayers;
+    if (sliceBytes > kMaxProtocolSliceLength || sliceBytes * layers > kMaxProtocolOffset) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "SWA layout exceeds protocol limits");
+    }
+
+    // AscendStore submits each group separately, with offsets starting at zero.
+    NamespaceSlicePlan swa;
+    swa.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", 0);
+    swa.sliceLengths.assign(layers, sliceBytes);
+    auto appendGroup = [&](std::size_t firstLayer, std::size_t count) {
+        const auto group = firstGroup + swa.sources.size();
+        swa.sources.push_back(
+            {FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(group), 0),
+             static_cast<std::uint32_t>(firstLayer * sliceBytes),
+             static_cast<std::uint32_t>(count * sliceBytes)});
+    };
+    for (std::size_t i = 0; i < spec.numHiddenLayers; i += slots) { appendGroup(i, slots); }
+    if (cfg.mtpLayers > 0) { appendGroup(spec.numHiddenLayers, cfg.mtpLayers); }
+    plans.emplace_back(std::move(swa));
+    return Status::OK();
+}
+
 // DeepSeek-V4.1-Flash vLLM-Ascend v0.30.0 multi-group bulk layout (PP=1).
 // Mirrors vllm_ascend@v0.30.0 models/deepseek_v41/cache_config.py and pool_worker.py.
 Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
@@ -485,21 +519,11 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geo
         isA5 ? static_cast<std::uint64_t>(geom.indexHeadDim / 32U) : 2ULL;
     const std::uint64_t idxFoldedSliceBytes =
         static_cast<std::uint64_t>(cfg.blockSize / kDsv4A5IndexFoldRows) * kDsv4A5IndexFoldRowBytes;
-    const std::uint64_t swaPerTokBytes = isA5 ? (static_cast<std::uint64_t>(headDim) +
-                                                 static_cast<std::uint64_t>(headDim / 32U) * 2ULL)
-                                              : (static_cast<std::uint64_t>(headDim) * 2ULL);
-    const std::uint64_t swaSliceBytes = swaPerTokBytes * cfg.blockSize;
 
     std::vector<Dsv4KvSourceSpec> sortedSources = geom.kvSources;
     std::sort(
         sortedSources.begin(), sortedSources.end(),
         [](const Dsv4KvSourceSpec& a, const Dsv4KvSourceSpec& b) { return a.layerId < b.layerId; });
-    const std::size_t numSlots = sortedSources.size();
-
-    constexpr std::uint32_t kPpRank = 0U;
-    auto formatGroupNs = [&](std::uint32_t groupId) {
-        return FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(groupId), kPpRank);
-    };
 
     outPlans.clear();
 
@@ -508,7 +532,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geo
     //   ".indexer.k_cache" < ".indexer.k_cache_folded" (A5 L20) < ".long_kv_cache".
     bool hasState = false;
     NamespaceSlicePlan mlaGroup;
-    mlaGroup.namespaceName = formatGroupNs(0U);
+    mlaGroup.namespaceName = FormatNamespaceName(cfg.baseKvns, "group0", 0);
     for (const auto& src : sortedSources) {
         if (cfg.blockSize % src.compressRatio != 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -527,28 +551,9 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geo
     }
     outPlans.emplace_back(std::move(mlaGroup));
 
-    // group1 (CircularBufferSpec compressor state) has prefix_cacheable=False in vLLM-Ascend
-    // and is never stored/loaded in Mooncake, while still occupying group_id=1.
-    const std::uint32_t swaGroupStart = hasState ? 2U : 1U;
-
-    // Target SWA groups: every backbone layer owns an SWA cache, transposed across numSlots
-    // physical slots (v0.30.0 cache_config.py::group_cache_specs -> group2..group11).
-    const std::uint32_t numSwaGroups = static_cast<std::uint32_t>(spec.numHiddenLayers / numSlots);
-    for (std::uint32_t g = 0; g < numSwaGroups; ++g) {
-        NamespaceSlicePlan swaGroup;
-        swaGroup.namespaceName = formatGroupNs(swaGroupStart + g);
-        swaGroup.sliceLengths.assign(numSlots, swaSliceBytes);
-        outPlans.emplace_back(std::move(swaGroup));
-    }
-
-    // Optional DSpark draft SWA group (group12 with 3 draft layers).
-    if (cfg.mtpLayers > 0) {
-        NamespaceSlicePlan draftGroup;
-        draftGroup.namespaceName = formatGroupNs(swaGroupStart + numSwaGroups);
-        draftGroup.sliceLengths.assign(cfg.mtpLayers, swaSliceBytes);
-        outPlans.emplace_back(std::move(draftGroup));
-    }
-    return Status::OK();
+    if (cfg.vllm.swaBoundedReplay) { return Status::OK(); }
+    // Non-cacheable compressor state still occupies group 1 when present.
+    return AppendVllmDsv4SwaLayout(spec, geom, cfg, hasState ? 2U : 1U, outPlans);
 }
 
 Status ComputeSglangDsv4PageBytes(const std::string& kvLayout, const std::string& attentionBackend,

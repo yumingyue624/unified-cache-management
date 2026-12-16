@@ -981,6 +981,65 @@ TEST(KvClientImplTest, Dispatch_DefaultsToBatchProtocolForSingleEntry)
               std::vector<AsuOpType>({AsuOpType::BATCH_STORE, AsuOpType::BATCH_LOAD}));
 }
 
+TEST(KvClientImplTest, SwaGroupsUseSharedStorageAndReportIndividualSizes)
+{
+    auto state = std::make_shared<TestState>();
+    auto client = CreateKvClient(MakeFactory(state), MakeProviderFactory(state));
+    auto config = MakeConfig({10});
+    config.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+    config.attrs = {
+        {"model.name",             "deepseek-v4.1-flash"},
+        {"model.base_kvns",        "cache"              },
+        {"model.block_size",       "128"                },
+        {"model.kv_cache_dtype",   "bf16"               },
+        {"model.vllm.device_type", "a5"                 },
+        {"model.mtp_layers",       "3"                  }
+    };
+    ASSERT_TRUE(client->Init(config).ok());
+
+    IoOptions options;
+    options.kvns = "cache";
+    const auto target = HashNamespace("cache_swa_pp0");
+    const auto main = CacheKey::FromString("model@group:3@pp_rank:0@block");
+    const auto draft = CacheKey::FromString("model@group:12@pp_rank:0@block");
+    TaskId id = kInvalidTaskId;
+    TaskResult result;
+    ASSERT_TRUE(client->QueryAsync({main, draft}, id, options).ok());
+    ASSERT_TRUE(client->Wait(id, 1000, result).ok());
+    ASSERT_TRUE(result.queryResult.has_value());
+    constexpr std::size_t slice = 69632;
+    EXPECT_EQ(result.queryResult->valueSizes, (std::vector<std::size_t>{4 * slice, 3 * slice}));
+    ASSERT_EQ(state->submittedResolvedKeys.size(), 2U);
+    for (const auto& key : state->submittedResolvedKeys) { EXPECT_EQ(key.gnsid, target); }
+
+    std::vector<std::byte> bytes(slice);
+    MemoryRegion region{MemoryType::HOST, reinterpret_cast<uintptr_t>(bytes.data()), slice};
+    std::vector<RegisteredMemory> memory;
+    ASSERT_TRUE(client->RegisterRegions({region}, memory).ok());
+    ASSERT_EQ(memory.size(), 1U);
+    const Buffer buffer{memory[0].region, memory[0].handle};
+    const KVBuffer invalid{main, buffer, 4 * slice};
+    EXPECT_EQ(client->StoreAsync({invalid}, id, options).code, StatusCode::INVALID_ARGUMENT);
+    const KVBuffer mainSlice{main, buffer, 0};
+    ASSERT_TRUE(client->StoreAsync({mainSlice}, id, options).ok());
+    ASSERT_TRUE(client->Wait(id, 1000, result).ok());
+    ASSERT_EQ(state->submittedEntries.size(), 1U);
+    EXPECT_EQ(state->submittedEntries.front().offset, 4 * slice);
+    EXPECT_EQ(state->submittedResolvedKeys.front().gnsid, target);
+    const KVBuffer draftSlice{draft, buffer, 2 * slice};
+    ASSERT_TRUE(client->LoadAsync({draftSlice}, id, options).ok());
+    ASSERT_TRUE(client->Wait(id, 1000, result).ok());
+    ASSERT_EQ(state->submittedEntries.size(), 1U);
+    EXPECT_EQ(state->submittedEntries.front().offset, 42 * slice);
+    EXPECT_EQ(state->submittedResolvedKeys.front().gnsid, target);
+
+    ASSERT_TRUE(client->DeleteAsync({draft}, id, options).ok());
+    ASSERT_TRUE(client->Wait(id, 1000, result).ok());
+    ASSERT_EQ(state->submittedResolvedKeys.size(), 1U);
+    EXPECT_EQ(state->submittedResolvedKeys.front().gnsid, target);
+    ASSERT_TRUE(client->Shutdown().ok());
+}
+
 TEST(KvClientImplTest, Offsets_OrderedRangesKeepIndependentReadAndWriteCursors)
 {
     auto state = std::make_shared<TestState>();

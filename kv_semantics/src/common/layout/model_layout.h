@@ -37,9 +37,17 @@ constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
 // The wire protocol reserves 24 bits for each slice length.
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 
+// Source ranges are expressed in bytes before offset alignment.
+struct NamespaceSource {
+    std::string namespaceName;
+    std::uint32_t baseOffset;
+    std::uint32_t sourceSize;
+};
+
 struct NamespaceSlicePlan {
     std::string namespaceName;
     std::vector<std::uint64_t> sliceLengths;
+    std::vector<NamespaceSource> sources{};
 };
 
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,

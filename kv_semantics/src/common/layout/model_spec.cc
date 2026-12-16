@@ -158,6 +158,12 @@ Status ValidateModelOptions(const KvModelConfig& modelConfig, const ModelGeometr
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.sglang.draft_kv_dtype requires model.mtp_layers > 0");
     }
+    if (modelConfig.vllm.swaBoundedReplay &&
+        !std::holds_alternative<Dsv4GeometrySpec>(spec.geometry)) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "model.vllm.swa_bounded_replay is only supported for DeepSeek-V4.1-Flash");
+    }
     if (!modelConfig.sglang.kvLayout.empty() &&
         !std::holds_alternative<Dsv4GeometrySpec>(spec.geometry)) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,

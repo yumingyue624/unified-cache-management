@@ -34,6 +34,7 @@
 namespace kv {
 
 struct VllmModelOptions {
+    bool swaBoundedReplay{false};
     std::string deviceType{"a5"};
     // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};

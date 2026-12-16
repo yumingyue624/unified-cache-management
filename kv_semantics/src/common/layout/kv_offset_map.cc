@@ -81,7 +81,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            int offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                           std::vector<NamespaceOffsetMap>* outOrdered)
+                           std::vector<NamespaceOffsetMap>* outOrdered, NamespaceMappings* mappings)
 {
     if (offsetAlignmentBytes < 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -91,22 +91,46 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
     if (!status.ok()) { return status; }
-    return BuildOffsetMaps(plans, static_cast<std::uint32_t>(offsetAlignmentBytes), outByGnsid,
-                           outOrdered);
+    status = BuildOffsetMaps(plans, static_cast<std::uint32_t>(offsetAlignmentBytes), outByGnsid,
+                             outOrdered);
+    if (!status.ok() || !mappings) { return status; }
+
+    mappings->clear();
+    for (const auto& plan : plans) {
+        if (plan.sources.empty()) { continue; }
+        const auto target = HashNamespace(plan.namespaceName);
+        for (const auto& source : plan.sources) {
+            const auto id = HashNamespace(source.namespaceName);
+            NamespaceMapping mapping{target, source.baseOffset, source.sourceSize};
+            if (outByGnsid.count(id) || !mappings->emplace(id, mapping).second) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "conflicting source namespace: " + source.namespaceName);
+            }
+        }
+    }
+    return Status::OK();
 }
 
 Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps)
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           NamespaceMappings& mappings)
 {
     outOffsetMaps.clear();
+    mappings.clear();
     KvModelConfig model;
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
     if (!model.Enabled()) { return Status::OK(); }
     status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
-                                 outOffsetMaps);
+                                 outOffsetMaps, nullptr, &mappings);
     if (!status.ok()) { return status; }
+    for (const auto& source : mappings) {
+        if (valueSizesByGnsid.count(source.first)) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "configure the merged namespace size instead of a source group");
+        }
+    }
     for (const auto& [gnsid, nsMap] : outOffsetMaps) {
         status = RegisterNamespaceSize(valueSizesByGnsid, gnsid, nsMap.namespaceName,
                                        nsMap.valueSizeBytes);

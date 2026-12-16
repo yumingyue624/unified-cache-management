@@ -228,6 +228,8 @@ EOF
 
 See [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) for model examples. Run `"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"` with the client configuration to check namespace capacities. Avoid reading old data with a new layout or alignment.
 
+For DeepSeek-V4.1-Flash on vLLM-Ascend, all SWA and DSpark SWA groups for a block share one key in `<base_kvns>_swa_pp0` by default. Set `model.mtp_layers` to the number of stored DSpark layers (0 when disabled, 3 for the full draft). A hit requires all groups to be written. Deleting any group invalidates the entire key. When the engine replays SWA and skips these groups, set `model.vllm.swa_bounded_replay=true` to omit the SWA namespace.
+
 With vLLM-Ascend v0.30.0, GLM-5.2 and GLM-5.3 use SFA caches. BF16 and FP16 transfers keep NoPE and RoPE separate even when the block size increases.
 
 For **SGLang**, change `inference.engine` to `sglang` in `$SDK_CONFIG`. Some SGLang versions write and read back a 4096-byte warmup object during startup; if the Mooncake memory pool is disabled (for example, `global_segment_size=0`), also configure the fixed size for the tenant's default namespace (`default` for the default tenant, or substitute `tenant_id` from the Mooncake configuration):

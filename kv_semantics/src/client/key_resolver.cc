@@ -35,6 +35,17 @@ std::uint32_t HashNamespace(std::string_view kvns)
     return XXH32(kvns.data(), kvns.size(), HASH_SEED_VALUE);
 }
 
+Status NamespaceMapping::Apply(ResolvedKVBuffer& entry) const
+{
+    // A valid slice in the next group must not mask an out-of-bounds source offset.
+    if (entry.offset > sourceSize || entry.buffer.region.size > sourceSize - entry.offset) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "buffer exceeds source namespace");
+    }
+    entry.key.gnsid = targetGnsid;
+    entry.offset += baseOffset;
+    return Status::OK();
+}
+
 namespace {
 
 Status ParseRank(std::string_view value, std::uint32_t& rank)

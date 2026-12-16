@@ -137,7 +137,8 @@ Status KvClientImpl::Init(const KvClientConfig& config)
         }
     }
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
-    auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps);
+    auto layoutStatus =
+        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps, namespaceMappings_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     auto offsetStatus =
         taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, std::move(offsetMaps));
@@ -455,6 +456,14 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         }
         resolvedKVBuffer.buffer = entry.buffer;
         resolvedKVBuffer.offset = entry.offset;
+        const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
+        if (mapping != namespaceMappings_.end()) {
+            status = mapping->second.Apply(resolvedKVBuffer);
+            if (!status.ok()) {
+                taskId = kInvalidTaskId;
+                return status;
+            }
+        }
         ctx->entries.push_back(std::move(resolvedKVBuffer));
     }
     {
@@ -542,6 +551,18 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
                 auto it = sizes.find(key.gnsid);
                 valueSizes.push_back(it == sizes.end() ? 0 : it->second);
             }
+        }
+    }
+
+    // Query and delete share the physical key. Report the logical size to Mooncake.
+    if (!namespaceMappings_.empty()) {
+        auto& sizes = ctx->queryResult.valueSizes;
+        for (std::size_t i = 0; i < ctx->keys.size(); ++i) {
+            auto& key = ctx->keys[i];
+            const auto mapping = namespaceMappings_.find(key.gnsid);
+            if (mapping == namespaceMappings_.end()) { continue; }
+            key.gnsid = mapping->second.targetGnsid;
+            if (!sizes.empty()) { sizes[i] = mapping->second.sourceSize; }
         }
     }
 

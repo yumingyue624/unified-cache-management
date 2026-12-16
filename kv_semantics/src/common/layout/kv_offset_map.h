@@ -28,6 +28,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "key_resolver.h"
 #include "kv_types.h"
 #include "model_layout.h"
 
@@ -60,11 +61,13 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            int offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                           std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
+                           std::vector<NamespaceOffsetMap>* outOrdered = nullptr,
+                           NamespaceMappings* mappings = nullptr);
 
 Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps);
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           NamespaceMappings& mappings);
 
 // Stateless per-batch O(1) offset aligner with gnsid caching and non-model warmup passthrough.
 // Keeps offset map lookup, exact slice-length verification, and 24-bit wire cap self-contained.
