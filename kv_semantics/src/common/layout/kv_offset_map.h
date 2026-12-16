@@ -43,8 +43,6 @@ struct OffsetMapEntry {
 // Complete read-only offset layout for one final ASU namespace (Layer 3 output).
 struct NamespaceOffsetMap {
     std::string namespaceName;
-    std::uint32_t gnsid{0};
-    std::size_t rawTotalBytes{0};
     std::size_t valueSizeBytes{0};
     bool isIdentity{false};
     // Kept populated even when isIdentity == true so the hot path performs uniform
@@ -52,17 +50,11 @@ struct NamespaceOffsetMap {
     std::unordered_map<std::uint32_t, OffsetMapEntry> offsetMap;
 };
 
-// Layer 3: model- and engine-agnostic offset map builder using uint64 accumulation + strict checks.
-Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32_t alignment,
-                       std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                       std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
-
 // Full 3-layer pipeline: Layer 1 (built-in model spec) -> Layer 2 (expander) -> Layer 3 (builder).
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            std::uint32_t offsetAlignmentBytes,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                           std::vector<NamespaceOffsetMap>* outOrdered = nullptr,
-                           NamespaceMappings* mappings = nullptr);
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
+                           NamespaceMappings& namespaceMappings);
 
 Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,

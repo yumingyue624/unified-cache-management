@@ -46,7 +46,6 @@ public:
     void ConfigureOffsets(const KvClientConfig& config,
                           const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
                           const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
-    Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
     void ResetOffsets();
 
     static void CompleteWithError(const ClientTaskPtr& task, const Status& status);
@@ -93,6 +92,7 @@ private:
     using CursorUpdates = std::unordered_map<CursorKey, CursorUpdate, CursorKeyHash>;
 
     Status AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates, bool load);
+    Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
     Status AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entries) const;
     Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize, CursorUpdate& update,
                              bool load) const;

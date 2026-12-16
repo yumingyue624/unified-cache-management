@@ -224,9 +224,6 @@ Status ClientTaskManager::AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entri
 
 Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const
 {
-    if (!offsetMaps_) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "offset maps are not configured");
-    }
     OffsetMapAligner aligner{*offsetMaps_, *valueSizes_};
     for (auto& entry : entries) {
         auto status = aligner.AlignEntry(entry.key.gnsid, entry.offset, entry.buffer.region.size);
