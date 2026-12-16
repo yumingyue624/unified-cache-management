@@ -1033,7 +1033,7 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
               StatusCode::INVALID_ARGUMENT);
 
     ClientTaskManager mgr;
-    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, std::move(offsetMaps)).ok());
+    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, offsetMaps).ok());
 
     const std::uint32_t kGnsid = HashNamespace("tenant-a_k_pp0");
     const std::uint32_t idxGnsid = HashNamespace("tenant-a_indexer_pp0");
@@ -1074,6 +1074,13 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
 
     std::vector<ResolvedKVBuffer> unknownNs = {makeEntry(HashNamespace("unknown-ns"), 0U, 512U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(unknownNs).code, StatusCode::INVALID_ARGUMENT);
+
+    mgr.ResetOffsets();
+    std::vector<ResolvedKVBuffer> retry = {makeEntry(idxGnsid, 8448U, 8448U)};
+    EXPECT_EQ(mgr.AlignWithOffsetMap(retry).code, StatusCode::INVALID_ARGUMENT);
+    ASSERT_TRUE(mgr.ConfigureOffsets(clientCfg, valueSizes, offsetMaps).ok());
+    ASSERT_TRUE(mgr.AlignWithOffsetMap(retry).ok());
+    EXPECT_EQ(retry.front().offset, 8704U);
 }
 
 TEST(KvOffsetMapTest, ConnectorKeysSelectTheComputedNamespaces)

@@ -42,10 +42,11 @@ public:
     Status Wait(TaskId taskId, std::uint64_t waitTimeoutMs, TaskResult& result);
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
+    // Both tables must outlive the worker and remain stable until ResetOffsets().
     Status ConfigureOffsets(
         const KvClientConfig& config,
         const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
-        std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps = {});
+        const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
     Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
     void ResetOffsets();
 
@@ -99,9 +100,8 @@ private:
 
     int offsetAlignmentBytes_{kAlignmentBytes};
     InferenceEngine engine_{InferenceEngine::GENERIC};
-    // Owned by the client and stable from worker startup through join.
     const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps_;
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps_{nullptr};
     // These maps are only touched by the client worker after initialization.
     CursorMap readCursors_;
     CursorMap writeCursors_;

@@ -136,12 +136,10 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
     auto layoutStatus =
-        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps, namespaceMappings_);
+        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceMappings_);
     if (!layoutStatus.ok()) { return layoutStatus; }
-    auto offsetStatus =
-        taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, std::move(offsetMaps));
+    auto offsetStatus = taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, offsetMaps_);
     if (!offsetStatus.ok()) { return offsetStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -221,6 +219,7 @@ Status KvClientImpl::Shutdown()
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
+        offsetMaps_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }
