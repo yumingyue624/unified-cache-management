@@ -36,6 +36,7 @@ namespace kv {
 namespace {
 
 constexpr std::uint32_t kVllmKernelBlockSize = 128;
+constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
 constexpr std::uint32_t kSglangCudaDsaPageSize = 64;
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
 
@@ -413,6 +414,10 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
     status = (engine == InferenceEngine::VLLM_ASCEND)
                  ? ExpandVllmDsa(*spec, *dsa, modelConfig, isA5, plans)
                  : ExpandSglangDsa(*spec, *dsa, modelConfig, plans);
+    // SGLang writes one warmup object in the base namespace, shared across PP ranks.
+    if (status.ok() && engine == InferenceEngine::SGLANG) {
+        plans.push_back({modelConfig.baseKvns, {kSglangWarmupObjectBytes}});
+    }
     return status;
 }
 

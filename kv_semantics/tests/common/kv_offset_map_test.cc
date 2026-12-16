@@ -420,7 +420,8 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment,
                                       mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 2U);
+    ASSERT_EQ(ordered.size(), 3U);
+    ExpectSlices(ordered.back(), "tenant-a", {4096});
 
     // Main KV: 78 * 41,984 = 3,274,752 B (all 512B-aligned, retains map for uniform validation).
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a_k_pp0");
@@ -443,7 +444,7 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
         status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment,
                                      mapsByGnsid, &ordered);
         ASSERT_TRUE(status.ok()) << status.message;
-        ASSERT_EQ(ordered.size(), 2U);
+        ASSERT_EQ(ordered.size(), 3U);
         const std::uint32_t mainBytes =
             cfg.sglang.attentionBackend == "flashmla_kv" ? 41984U : 36864U;
         ExpectSlices(ordered[0], "tenant-a_k_pp0", std::vector<std::uint32_t>(78, mainBytes));
@@ -481,7 +482,8 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, ppCfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
-    ASSERT_EQ(ordered.size(), 8U);
+    ASSERT_EQ(ordered.size(), 9U);
+    ExpectSlices(ordered.back(), "tenant-a", {4096});
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a_k_pp0");
     EXPECT_EQ(ordered[0].offsetMap.size(), 19U);
     EXPECT_EQ(ordered[2].namespaceName, "tenant-a_k_pp1");
@@ -503,7 +505,7 @@ TEST(KvOffsetMapTest, Glm52SglangPackedMtpHeterogeneousDraft)
     const auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment,
                                             mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 2U);
+    ASSERT_EQ(ordered.size(), 3U);
     EXPECT_EQ(ordered[0].offsetMap.size(), 79U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 78U * 41984U + 73728U);
     EXPECT_EQ(ordered[0].offsetMap.at(78U * 41984U).expectedLength, 73728U);
