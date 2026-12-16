@@ -232,7 +232,7 @@ For DeepSeek-V4.1-Flash on vLLM-Ascend, all SWA and DSpark SWA groups for a bloc
 
 With vLLM-Ascend v0.30.0, GLM-5.2 and GLM-5.3 use SFA caches. BF16 and FP16 transfers keep NoPE and RoPE separate even when the block size increases.
 
-For **SGLang**, change `inference.engine` to `sglang` in `$SDK_CONFIG`. Some SGLang versions write and read back a 4096-byte warmup object during startup; if the Mooncake memory pool is disabled (for example, `global_segment_size=0`), also configure the fixed size for the tenant's default namespace (`default` for the default tenant, or substitute `tenant_id` from the Mooncake configuration):
+For **SGLang**, set `inference.engine=sglang` in `$SDK_CONFIG`. With model layout enabled, KVClient includes a single 4096-byte warmup slice in `model.base_kvns`. If you configure namespace sizes manually without a model and disable the Mooncake memory pool (`global_segment_size=0`), include the warmup object under the tenant name (`default` or the configured `tenant_id`).
 
 ```ini
 inference.engine=sglang

@@ -415,7 +415,8 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment,
                                       mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 2U);
+    ASSERT_EQ(ordered.size(), 3U);
+    ExpectSlices(ordered.back(), "tenant-a", {4096});
 
     // Main KV: 78 * 41,984 = 3,274,752 B (all 512B-aligned, retains map for uniform validation).
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a_k_pp0");
@@ -438,7 +439,7 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
         status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment,
                                      mapsByGnsid, &ordered);
         ASSERT_TRUE(status.ok()) << status.message;
-        ASSERT_EQ(ordered.size(), 2U);
+        ASSERT_EQ(ordered.size(), 3U);
         const std::uint32_t mainBytes =
             cfg.sglang.attentionBackend == "flashmla_kv" ? 41984U : 36864U;
         ExpectSlices(ordered[0], "tenant-a_k_pp0", std::vector<std::uint32_t>(78, mainBytes));
@@ -476,7 +477,8 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, ppCfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
-    ASSERT_EQ(ordered.size(), 8U);
+    ASSERT_EQ(ordered.size(), 9U);
+    ExpectSlices(ordered.back(), "tenant-a", {4096});
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a_k_pp0");
     EXPECT_EQ(ordered[0].offsetMap.size(), 19U);
     EXPECT_EQ(ordered[2].namespaceName, "tenant-a_k_pp1");
@@ -498,7 +500,7 @@ TEST(KvOffsetMapTest, Glm52SglangPackedMtpHeterogeneousDraft)
     const auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment,
                                             mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 2U);
+    ASSERT_EQ(ordered.size(), 3U);
     EXPECT_EQ(ordered[0].offsetMap.size(), 79U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 78U * 41984U + 73728U);
     EXPECT_EQ(ordered[0].offsetMap.at(78U * 41984U).expectedLength, 73728U);
@@ -706,7 +708,8 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kTestOffsetAlignment,
                                  mapsByGnsid, &ordered);
     ASSERT_TRUE(status.ok()) << status.message;
-    ASSERT_EQ(ordered.size(), 5U);
+    ASSERT_EQ(ordered.size(), 6U);
+    ExpectSlices(ordered.back(), "tenant-a", {4096});
     EXPECT_EQ(ordered[0].namespaceName, "tenant-a_deepseek_v4_c1_pp0");
     EXPECT_EQ(ordered[0].offsetMap.size(), 1U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 149760U);
@@ -739,7 +742,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
                                         mapsByGnsid, &ordered)
                         .ok())
             << fp4Layout;
-        ASSERT_EQ(ordered.size(), 5U) << fp4Layout;
+        ASSERT_EQ(ordered.size(), 6U) << fp4Layout;
         ExpectSlices(ordered[0], "tenant-a_deepseek_v4_c1_pp0", {73728});
         ExpectSlices(ordered[1], "tenant-a_deepseek_v4_c1_indexer_pp0", {17408});
         ExpectSlices(ordered[2], "tenant-a_deepseek_v4_c2_pp0", {36864, 36864, 36864});
@@ -756,7 +759,8 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
-    ASSERT_EQ(ordered.size(), 4U);
+    ASSERT_EQ(ordered.size(), 5U);
+    ExpectSlices(ordered.back(), "tenant-a", {4096});
     EXPECT_EQ(ordered[0].valueSizeBytes, 73728U);       // V41_FP4 C1 (256 slots)
     EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 36864U);  // V41_FP4 C2 (128 slots)
 
@@ -765,7 +769,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kTestOffsetAlignment,
                                     mapsByGnsid, &ordered)
                     .ok());
-    ASSERT_EQ(ordered.size(), 5U);
+    ASSERT_EQ(ordered.size(), 6U);
     EXPECT_EQ(ordered[0].valueSizeBytes, 135168U);        // V41 FP8 C1 (256 * 528 = 135,168)
     EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 67584U);    // V41 FP8 C2 (128 * 528 = 67,584)
     EXPECT_EQ(ordered[4].valueSizeBytes, 40U * 135168U);  // V41 FP8 SWA (5,406,720 B)
@@ -782,7 +786,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
                                         mapsByGnsid, &ordered)
                         .ok())
             << trtllmOkDtype;
-        ASSERT_EQ(ordered.size(), 5U) << trtllmOkDtype;
+        ASSERT_EQ(ordered.size(), 6U) << trtllmOkDtype;
         EXPECT_EQ(ordered[0].valueSizeBytes, 256U * 512U) << trtllmOkDtype;        // 131,072 B
         EXPECT_EQ(ordered[2].valueSizeBytes, 3U * 128U * 512U) << trtllmOkDtype;   // 196,608 B
         EXPECT_EQ(ordered[4].valueSizeBytes, 40U * 256U * 512U) << trtllmOkDtype;  // 5,242,880 B
@@ -1032,7 +1036,7 @@ TEST(KvOffsetMapTest, ValidatesWarmupAndKeepsAdditionalNamespaces)
     std::remove(path.c_str());
 }
 
-TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAndWarmupPassthrough)
+TEST(KvOffsetMapTest, HotPathValidatesWarmupAndOutOfOrderModelSlices)
 {
     NamespaceMappings mappings;
     KvClientConfig clientCfg;
@@ -1049,8 +1053,6 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
 
     std::unordered_map<std::uint32_t, std::size_t> valueSizes;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
-    // InitModelOffsetMaps computes maps, populates valueSizes, and auto-registers SGLang's
-    // 4096-byte baseKvns warmup passthrough.
     ASSERT_TRUE(InitModelOffsetMaps(clientCfg, valueSizes, offsetMaps, mappings).ok());
     const std::uint32_t warmupGnsid = HashNamespace("tenant-a");
     ASSERT_EQ(valueSizes.count(warmupGnsid), 1U);
@@ -1082,7 +1084,7 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
         return entry;
     };
 
-    // Out-of-order indexer slices + identity main KV slice + warmup default:4096 passthrough.
+    // Out-of-order indexer slices, an identity main KV slice and the warmup slice.
     std::vector<ResolvedKVBuffer> batch = {
         makeEntry(idxGnsid, 650496U, 8448U),
         makeEntry(idxGnsid, 8448U, 8448U),
@@ -1099,14 +1101,18 @@ TEST(KvOffsetMapTest, HotPathAlignWithOffsetMapSupportsOutOfOrderStrictLengthAnd
     std::vector<ResolvedKVBuffer> shortOnIdentity = {makeEntry(kGnsid, 0U, 40960U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(shortOnIdentity).code, StatusCode::INVALID_ARGUMENT);
 
-    // Non-zero offset or > 24-bit length on warmup passthrough is rejected.
-    std::vector<ResolvedKVBuffer> badWarmup = {makeEntry(warmupGnsid, 512U, 4096U)};
-    EXPECT_EQ(mgr.AlignWithOffsetMap(badWarmup).code, StatusCode::INVALID_ARGUMENT);
+    for (auto entry : {makeEntry(warmupGnsid, 512U, 4096U), makeEntry(warmupGnsid, 0U, 2048U),
+                       makeEntry(warmupGnsid, 0U, 8192U)}) {
+        std::vector<ResolvedKVBuffer> invalid = {entry};
+        EXPECT_EQ(mgr.AlignWithOffsetMap(invalid).code, StatusCode::INVALID_ARGUMENT);
+    }
 
-    const std::uint32_t hugeWarmupGnsid = HashNamespace("huge-warmup");
-    valueSizes.emplace(hugeWarmupGnsid, 0x1000000U);
-    std::vector<ResolvedKVBuffer> over24Warmup = {makeEntry(hugeWarmupGnsid, 0U, 0x1000000U)};
-    EXPECT_EQ(mgr.AlignWithOffsetMap(over24Warmup).code, StatusCode::INVALID_ARGUMENT);
+    const auto manualGnsid = HashNamespace("manual");
+    valueSizes.emplace(manualGnsid, 0x1000000U);
+    std::vector<ResolvedKVBuffer> manual = {makeEntry(manualGnsid, 0U, 2048U)};
+    EXPECT_TRUE(mgr.AlignWithOffsetMap(manual).ok());
+    manual.front().buffer.region.size = 0x1000000U;
+    EXPECT_EQ(mgr.AlignWithOffsetMap(manual).code, StatusCode::INVALID_ARGUMENT);
 
     std::vector<ResolvedKVBuffer> unknownNs = {makeEntry(HashNamespace("unknown-ns"), 0U, 512U)};
     EXPECT_EQ(mgr.AlignWithOffsetMap(unknownNs).code, StatusCode::INVALID_ARGUMENT);

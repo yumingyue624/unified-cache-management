@@ -112,13 +112,6 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
         if (!status.ok()) { return status; }
         ordered.emplace_back(plan.namespaceName, bytes);
     }
-    if (engine == kv::InferenceEngine::SGLANG) {
-        const auto& name = model.baseKvns;
-        const auto id = kv::HashNamespace(name);
-        status = kv::RegisterNamespaceSize(sizes, id, name, kv::kSglangWarmupObjectBytes);
-        if (!status.ok()) { return status; }
-        if (emitted.insert(id).second) { ordered.emplace_back(name, kv::kSglangWarmupObjectBytes); }
-    }
     for (const auto& name : manualOrder) {
         if (emitted.insert(kv::HashNamespace(name)).second) {
             ordered.emplace_back(name, config.namespaceValueSizes.at(name));

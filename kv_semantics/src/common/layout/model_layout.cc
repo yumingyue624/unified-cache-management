@@ -36,6 +36,7 @@ namespace kv {
 namespace {
 
 constexpr std::uint32_t kVllmKernelBlockSize = 128;
+constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
 constexpr std::uint32_t kSglangCudaDsaPageSize = 64;
 constexpr std::uint32_t kSglangCudaDsv4PageSize = 256;
 constexpr std::uint32_t kDsv4A5IndexFoldRows = 8;
@@ -854,6 +855,10 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
     } else {
         status = ExpandVllmHybridKdaDsa(*spec, std::get<HybridKdaDsaGeometrySpec>(spec->geometry),
                                         modelConfig, isA5, plans);
+    }
+    // SGLang writes one warmup object in the base namespace, shared across PP ranks.
+    if (status.ok() && engine == InferenceEngine::SGLANG) {
+        plans.push_back({modelConfig.baseKvns, {kSglangWarmupObjectBytes}});
     }
     return status;
 }

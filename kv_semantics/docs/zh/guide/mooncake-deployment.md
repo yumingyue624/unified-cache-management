@@ -232,7 +232,7 @@ DeepSeek-V4.1-Flash 在 vLLM-Ascend 上默认将同一 Block 的 SWA 和 DSpark 
 
 vLLM-Ascend v0.30.0 的 GLM-5.2 和 GLM-5.3 使用 SFA 缓存。BF16 和 FP16 的 NoPE 与 RoPE 分别传输。增大 `block_size` 不会使这两个张量合并。
 
-使用 **SGLang** 时，将 `$SDK_CONFIG` 中的 `inference.engine` 改为 `sglang`。部分 SGLang 版本在启动阶段会写入并读回一个 4096 字节的预热对象；若关闭了 Mooncake 内存池（如 `global_segment_size=0`），需同时补充租户默认 namespace 的对象长度（默认租户为 `default`，自定义租户请替换为 Mooncake 配置中的 `tenant_id`）：
+使用 **SGLang** 时，在 `$SDK_CONFIG` 中设置 `inference.engine=sglang`。启用模型布局后，KVClient 自动在 `model.base_kvns` 下为预热对象生成一个 4096 字节的 Slice。未启用模型布局且关闭 Mooncake 内存池（`global_segment_size=0`）时，请按租户名称（默认 `default`，自定义时使用 `tenant_id`）手动配置预热对象大小。
 
 ```ini
 inference.engine=sglang

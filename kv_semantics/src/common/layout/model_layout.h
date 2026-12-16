@@ -32,8 +32,6 @@
 
 namespace kv {
 
-// SGLang stores its warmup object in the unsuffixed base namespace.
-constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
 // The wire protocol reserves 24 bits for each slice length.
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 

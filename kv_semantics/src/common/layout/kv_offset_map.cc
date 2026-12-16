@@ -138,11 +138,6 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
                                        nsMap.valueSizeBytes);
         if (!status.ok()) { return status; }
     }
-    if (config.keyResolution.engine == InferenceEngine::SGLANG) {
-        const auto& name = model.baseKvns;
-        return RegisterNamespaceSize(valueSizesByGnsid, HashNamespace(name), name,
-                                     kSglangWarmupObjectBytes);
-    }
     return Status::OK();
 }
 
@@ -157,7 +152,7 @@ Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
         if (const auto nsIt = offsetMaps.find(lastGnsid); nsIt != offsetMaps.end()) {
             activeMap = &nsIt->second;
         } else if (const auto size = valueSizes.find(lastGnsid); size != valueSizes.end()) {
-            // A manually configured object such as the SGLang warmup has no slice plan.
+            // Manually configured namespaces may have no slice plan.
             passthroughLimit = size->second;
         }
     }
