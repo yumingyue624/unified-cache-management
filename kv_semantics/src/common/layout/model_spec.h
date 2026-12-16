@@ -58,7 +58,7 @@ struct KvModelConfig {
     std::uint32_t ppSize{1};
     std::vector<std::uint32_t> ppLayerCounts;
     std::uint32_t tpSize{1};
-    bool useLayerwise{true};
+    bool useLayerwise{false};
 
     // Physical MTP layers included in storage, independent of speculative token count.
     std::uint32_t mtpLayers{0};
