@@ -32,13 +32,14 @@
 #include <vector>
 #include "key_resolver.h"
 #include "kv_types.h"
+#include "model_spec.h"
 
 namespace kv::test {
 namespace {
 
 constexpr std::uint32_t kTestOffsetAlignment = 512;
 
-KvModelConfig MakeGlm52VllmConfig(bool useLayerwise = true)
+KvModelConfig MakeGlm52VllmConfig(bool useLayerwise)
 {
     KvModelConfig cfg;
     cfg.name = "glm-5.2";
@@ -115,6 +116,29 @@ TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesClientWithAndWithoutPadding)
         EXPECT_EQ(bytes, maps.at(HashNamespace("ns")).valueSizeBytes);
         EXPECT_EQ(bytes, (alignment == 0 ? 256U : alignment) + 1024U + 17U);
     }
+}
+
+TEST(KvOffsetMapTest, VllmDefaultsToBulkUnlessLayerwiseIsEnabled)
+{
+    const auto engine = InferenceEngine::VLLM_ASCEND;
+    std::unordered_map<std::string, std::string> attrs = {
+        {"model.name",           "glm-5.2" },
+        {"model.base_kvns",      "tenant-a"},
+        {"model.block_size",     "128"     },
+        {"model.kv_cache_dtype", "bf16"    }
+    };
+    KvModelConfig model;
+    std::vector<NamespaceSlicePlan> plans;
+    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, engine, model).ok());
+    ASSERT_TRUE(ComputeModelLayout(engine, model, plans).ok());
+    ASSERT_EQ(plans.size(), 1U);
+    EXPECT_EQ(plans.front().namespaceName, "tenant-a_group0_pp0");
+
+    attrs["model.use_layerwise"] = "true";
+    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, engine, model).ok());
+    ASSERT_TRUE(ComputeModelLayout(engine, model, plans).ok());
+    ASSERT_EQ(plans.size(), 1U);
+    EXPECT_EQ(plans.front().namespaceName, "tenant-a");
 }
 
 TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
@@ -276,7 +300,7 @@ TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
     std::vector<NamespaceOffsetMap> ordered;
-    auto cfg = MakeGlm52VllmConfig();
+    auto cfg = MakeGlm52VllmConfig(true);
     cfg.indexerKvDtype.clear();
     auto compute = [&] {
         return ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg, 512, maps, &ordered);
