@@ -118,6 +118,51 @@ TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesClientWithAndWithoutPadding)
     }
 }
 
+TEST(KvOffsetMapTest, RejectsNegativeAlignmentBeforeUnsignedConversion)
+{
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    EXPECT_EQ(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(false), -1, maps)
+            .code,
+        StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(KvOffsetMapTest, ValidatesParsedAndDirectModelInputsBeforeExpansion)
+{
+    const auto engine = InferenceEngine::VLLM_ASCEND;
+    std::vector<NamespaceSlicePlan> plans;
+    auto cfg = MakeGlm52VllmConfig(false);
+    cfg.vllm.deviceType = "A5";
+    ASSERT_TRUE(ComputeModelLayout(engine, cfg, plans).ok());
+    cfg.vllm.deviceType = "unknown";
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::UNSUPPORTED);
+    EXPECT_TRUE(plans.empty());
+
+    for (const auto* key :
+         {"model.block_size", "model.tp_size", "model.pp_size", "model.pp_layer_counts"}) {
+        std::unordered_map<std::string, std::string> attrs = {
+            {"model.name",           "glm-5.2" },
+            {"model.base_kvns",      "tenant-a"},
+            {"model.block_size",     "128"     },
+            {"model.kv_cache_dtype", "bf16"    }
+        };
+        attrs[key] = "0";
+        auto status = BuildModelConfigFromAttrs(attrs, engine, cfg);
+        if (status.ok()) { status = ComputeModelLayout(engine, cfg, plans); }
+        EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT) << key;
+        EXPECT_NE(status.message.find(key), std::string::npos) << status.message;
+    }
+    cfg = MakeGlm52VllmConfig(false);
+    cfg.vllm.layerwiseMaxTransferBytes = 512;
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+    cfg.vllm.layerwiseMaxTransferBytes = 0;
+    cfg.kvCacheDtype.clear();
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+    cfg = MakeGlm52VllmConfig(false);
+    cfg.baseKvns.clear();
+    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+}
+
 TEST(KvOffsetMapTest, VllmDefaultsToBulkUnlessLayerwiseIsEnabled)
 {
     const auto engine = InferenceEngine::VLLM_ASCEND;

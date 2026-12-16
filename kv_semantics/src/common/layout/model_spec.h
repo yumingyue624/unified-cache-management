@@ -24,7 +24,6 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -76,11 +75,6 @@ struct VllmEngineSpec {
     std::vector<std::uint32_t> indexerLayerIndices;
 };
 
-// SGLang capability metadata for a built-in model.
-struct SglangEngineSpec {
-    bool supportsDirectLinker{false};
-};
-
 // Geometry for pure DSA / MLA models (e.g. GLM-5.2, GLM-5.3).
 struct DsaGeometrySpec {
     std::uint32_t kvLoraRank{0};
@@ -121,10 +115,11 @@ struct ModelGeometrySpec {
     std::uint32_t numNextnPredictLayers{0};
     ArchGeometrySpec geometry;
     VllmEngineSpec vllm;
-    std::optional<SglangEngineSpec> sglang;
+    bool supportsSglang{false};
 };
 
-// Ignore unrelated client attributes. Without model.* fields the layout stays disabled.
+// Parse model fields only. ResolveModelSpec and ComputeModelLayout validate their values
+// for both file-based and programmatic callers. Without model.* fields the layout stays disabled.
 Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::string>& attrs,
                                  InferenceEngine engine, KvModelConfig& modelConfig);
 

@@ -42,7 +42,7 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.block_size") {
-        if (!TryParseConfigInteger(val, modelConfig.blockSize) || modelConfig.blockSize == 0) {
+        if (!TryParseConfigInteger(val, modelConfig.blockSize)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.block_size: " + val);
         }
         return Status::OK();
@@ -56,7 +56,7 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.pp_size") {
-        if (!TryParseConfigInteger(val, modelConfig.ppSize) || modelConfig.ppSize == 0) {
+        if (!TryParseConfigInteger(val, modelConfig.ppSize)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.pp_size: " + val);
         }
         return Status::OK();
@@ -70,7 +70,7 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
             const std::string token = TrimConfigValue(
                 comma == std::string::npos ? val.substr(start) : val.substr(start, comma - start));
             std::uint32_t layers = 0;
-            if (!TryParseConfigInteger(token, layers) || layers == 0) {
+            if (!TryParseConfigInteger(token, layers)) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid model.pp_layer_counts entry: " + token);
             }
@@ -81,7 +81,7 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
         return Status::OK();
     }
     if (key == "model.tp_size") {
-        if (!TryParseConfigInteger(val, modelConfig.tpSize) || modelConfig.tpSize == 0) {
+        if (!TryParseConfigInteger(val, modelConfig.tpSize)) {
             return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid model.tp_size: " + val);
         }
         return Status::OK();
@@ -149,23 +149,6 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
                          "unrecognized model configuration key: " + key);
 }
 
-Status ValidateModelConfig(const KvModelConfig& model)
-{
-    if (model.ppSize > 1 && model.ppLayerCounts.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.pp_layer_counts is required when model.pp_size > 1");
-    }
-    if (!model.ppLayerCounts.empty() && model.ppLayerCounts.size() != model.ppSize) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.pp_layer_counts length must match model.pp_size");
-    }
-    if (!model.Enabled()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.name is required when model.* configuration keys are set");
-    }
-    return Status::OK();
-}
-
 }  // namespace
 
 Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::string>& attrs,
@@ -176,11 +159,6 @@ Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::stri
     for (const auto& [key, value] : attrs) {
         if (key.rfind("model.", 0) != 0) { continue; }
         hasModelFields = true;
-        if (engine != InferenceEngine::VLLM_ASCEND && engine != InferenceEngine::SGLANG) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "model.* layout configuration requires inference.engine=vllm_ascend or sglang");
-        }
         if (engine == InferenceEngine::VLLM_ASCEND && key.rfind("model.sglang.", 0) == 0) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  key + " cannot be set when inference.engine=vllm_ascend");
@@ -192,9 +170,9 @@ Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::stri
         auto status = ParseModelConfigField(key, value, model);
         if (!status.ok()) { return status; }
     }
-    if (hasModelFields) {
-        auto status = ValidateModelConfig(model);
-        if (!status.ok()) { return status; }
+    if (hasModelFields && !model.Enabled()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.name is required when model.* configuration keys are set");
     }
     modelConfig = std::move(model);
     return Status::OK();

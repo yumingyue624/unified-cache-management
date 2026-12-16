@@ -45,9 +45,7 @@ ModelGeometrySpec BuildGlmDsaSpec()
     spec.vllm.indexerLayerIndices = {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
                                      38, 42, 46, 50, 54, 58, 62, 66, 70, 74};
 
-    SglangEngineSpec sglang;
-    sglang.supportsDirectLinker = true;
-    spec.sglang = sglang;
+    spec.supportsSglang = true;
     return spec;
 }
 
@@ -87,9 +85,7 @@ ModelGeometrySpec BuildDeepseekV41FlashSpec()
     };
     spec.geometry = std::move(geom);
 
-    SglangEngineSpec sglang;
-    sglang.supportsDirectLinker = true;
-    spec.sglang = sglang;
+    spec.supportsSglang = true;
     return spec;
 }
 
@@ -120,24 +116,57 @@ Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelC
                                      "' does not support vllm_ascend layerwise "
                                      "(set model.use_layerwise=false for bulk mode)");
         }
-        return Status::OK();
-    }
-
-    if (!spec.sglang.has_value()) {
+        if (!modelConfig.useLayerwise && modelConfig.vllm.layerwiseMaxTransferBytes > 0) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.vllm.layerwise_max_transfer_bytes requires model.use_layerwise=true");
+        }
+    } else if (!spec.supportsSglang) {
         return Status::Error(
             StatusCode::UNSUPPORTED,
             "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
     }
-    if (!spec.sglang->supportsDirectLinker) {
-        return Status::Error(
-            StatusCode::UNSUPPORTED,
-            "model '" + modelConfig.name + "' does not support sglang direct_linker");
+    return Status::OK();
+}
+
+Status ValidatePipeline(const KvModelConfig& cfg, const ModelGeometrySpec& spec)
+{
+    if (cfg.ppSize == 0 || cfg.ppSize > spec.numHiddenLayers) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.pp_size must be in [1, num_hidden_layers]");
+    }
+    if (cfg.ppSize > 1 && !std::holds_alternative<DsaGeometrySpec>(spec.geometry)) {
+        return Status::Error(StatusCode::UNSUPPORTED, cfg.name + " only supports model.pp_size=1");
+    }
+    if (cfg.ppLayerCounts.empty()) {
+        if (cfg.ppSize == 1) { return Status::OK(); }
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.pp_layer_counts is required when model.pp_size > 1");
+    }
+    if (cfg.ppLayerCounts.size() != cfg.ppSize) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.pp_layer_counts length must match model.pp_size");
+    }
+    std::uint64_t total = 0;
+    for (const auto count : cfg.ppLayerCounts) {
+        if (count == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "model.pp_layer_counts entries must be > 0");
+        }
+        total += count;
+    }
+    if (total != spec.numHiddenLayers) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "sum(model.pp_layer_counts) must equal num_hidden_layers");
     }
     return Status::OK();
 }
 
 Status ValidateModelOptions(const KvModelConfig& modelConfig, const ModelGeometrySpec& spec)
 {
+    if (modelConfig.tpSize == 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.tp_size must be positive");
+    }
     if (modelConfig.mtpLayers > spec.numNextnPredictLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.mtp_layers exceeds model num_nextn_predict_layers");
@@ -172,9 +201,6 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
                         const ModelGeometrySpec*& outSpec)
 {
     outSpec = nullptr;
-    if (!modelConfig.Enabled()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.name is required");
-    }
     if (engine != InferenceEngine::VLLM_ASCEND && engine != InferenceEngine::SGLANG) {
         return Status::Error(
             StatusCode::INVALID_ARGUMENT,
@@ -183,11 +209,16 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
 
     const auto* spec = GetModelSpec(ToLower(modelConfig.name));
     if (spec == nullptr) {
+        if (!modelConfig.Enabled()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "model.name is required");
+        }
         return Status::Error(StatusCode::UNSUPPORTED,
                              "model '" + modelConfig.name + "' has no built-in KV layout");
     }
 
     auto status = ValidateEngineSupport(engine, modelConfig, *spec);
+    if (!status.ok()) { return status; }
+    status = ValidatePipeline(modelConfig, *spec);
     if (!status.ok()) { return status; }
     status = ValidateModelOptions(modelConfig, *spec);
     if (!status.ok()) { return status; }

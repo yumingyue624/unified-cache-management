@@ -67,45 +67,22 @@ struct LayerRange {
     std::uint32_t end{0};  // exclusive
 };
 
-Status SplitLayersByPp(std::uint32_t totalLayers, std::uint32_t ppSize,
-                       const std::vector<std::uint32_t>& ppLayerCounts,
-                       std::vector<LayerRange>& outRanges)
+std::vector<LayerRange> SplitLayersByPp(std::uint32_t totalLayers,
+                                        const std::vector<std::uint32_t>& ppLayerCounts)
 {
-    if (ppSize == 0 || ppSize > totalLayers) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.pp_size must be in [1, num_hidden_layers]");
+    if (ppLayerCounts.empty()) {
+        return {
+            {0, totalLayers}
+        };
     }
-    outRanges.clear();
-    outRanges.reserve(ppSize);
-
-    if (ppSize == 1 && ppLayerCounts.empty()) {
-        outRanges.push_back(LayerRange{0, totalLayers});
-        return Status::OK();
-    }
-    if (ppLayerCounts.size() != ppSize) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.pp_layer_counts length must match model.pp_size");
-    }
-    std::uint64_t sum = 0;
+    std::vector<LayerRange> ranges;
+    ranges.reserve(ppLayerCounts.size());
     std::uint32_t cursor = 0;
-    for (const std::uint32_t count : ppLayerCounts) {
-        if (count == 0) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "model.pp_layer_counts entries must be > 0");
-        }
-        sum += count;
-        if (sum > totalLayers) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "sum(model.pp_layer_counts) exceeds num_hidden_layers");
-        }
-        outRanges.push_back(LayerRange{cursor, cursor + count});
+    for (const auto count : ppLayerCounts) {
+        ranges.push_back({cursor, cursor + count});
         cursor += count;
     }
-    if (sum != totalLayers) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "sum(model.pp_layer_counts) must equal num_hidden_layers");
-    }
-    return Status::OK();
+    return ranges;
 }
 
 struct VllmDsaMainKvLayout {
@@ -127,8 +104,7 @@ void AppendTransferSlices(std::uint64_t bytes, std::uint64_t limit,
 Status ComputeVllmDsaMainKvLayout(const DsaGeometrySpec& geom, const std::string& kvCacheDtype,
                                   VllmDsaMainKvLayout& outLayout)
 {
-    outLayout.bytesPerTokenSlices.clear();
-    const std::string dtype = ToLower(kvCacheDtype);
+    const auto& dtype = kvCacheDtype;
     if (dtype == "c8" || dtype == "int8" || dtype == "fp8") {
         const std::uint64_t scaleGroups = geom.kvLoraRank / 128;
         // Single fused tensor: NoPE (1 B) + RoPE (BF16, 2 B) + per-128-dim FP32 scale (4 B).
@@ -163,14 +139,14 @@ Status ComputeVllmDsaIndexerBytesPerToken(const DsaGeometrySpec& geom,
                                           std::uint64_t& outKBytes, std::uint64_t& outScaleBytes)
 {
     // vLLM-Ascend chooses indexer quantization independently of the main KV format.
-    const auto main = ToLower(kvCacheDtype);
+    const auto& main = kvCacheDtype;
     if (indexerKvDtype.empty() && main != "bf16" && main != "bfloat16" && main != "fp16" &&
         main != "float16") {
         return Status::Error(
             StatusCode::INVALID_ARGUMENT,
             "Set model.indexer_kv_dtype to the effective indexer dtype for quantized GLM KV");
     }
-    const auto dtype = indexerKvDtype.empty() ? main : ToLower(indexerKvDtype);
+    const auto& dtype = indexerKvDtype.empty() ? main : indexerKvDtype;
     if (dtype == "int8") {
         outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim);  // INT8 (1 B)
         outScaleBytes = 2ULL;                                       // FP16 scale (2 B)
@@ -271,52 +247,34 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHi
 // -----------------------------------------------------------------------------
 
 Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
-                     const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
+                     const KvModelConfig& cfg, bool isA5, std::vector<NamespaceSlicePlan>& outPlans)
 {
-    if (cfg.baseKvns.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
-    }
-    if (cfg.blockSize == 0 || cfg.blockSize % kVllmKernelBlockSize != 0) {
+    if (cfg.blockSize % kVllmKernelBlockSize != 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "vllm_ascend DSA requires model.block_size as positive multiple of "
                              "128");
     }
-    if (cfg.kvCacheDtype.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
-    }
-    if (!cfg.useLayerwise && cfg.vllm.layerwiseMaxTransferBytes > 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.vllm.layerwise_max_transfer_bytes is only supported when "
-                             "model.use_layerwise=true");
-    }
-
-    const auto device = ToLower(cfg.vllm.deviceType);
-    if (device != "a2" && device != "a3" && device != "a5") {
-        return Status::Error(StatusCode::UNSUPPORTED,
-                             "unsupported model.vllm.device_type: " + device);
-    }
     const auto mainDtype = ToLower(cfg.kvCacheDtype);
-    if (mainDtype == "turboquant_4bit_nc" && device == "a5") {
+    const auto indexerDtype = ToLower(cfg.indexerKvDtype);
+    if (mainDtype == "turboquant_4bit_nc" && isA5) {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "turboquant_4bit_nc requires Ascend A2 or A3");
     }
-    if ((mainDtype == "fp8" || ToLower(cfg.indexerKvDtype) == "fp8") && device != "a5") {
+    if ((mainDtype == "fp8" || indexerDtype == "fp8") && !isA5) {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "vLLM-Ascend FP8 attention requires model.vllm.device_type=a5");
     }
     VllmDsaMainKvLayout mainLayout;
-    auto status = ComputeVllmDsaMainKvLayout(geom, cfg.kvCacheDtype, mainLayout);
+    auto status = ComputeVllmDsaMainKvLayout(geom, mainDtype, mainLayout);
     if (!status.ok()) { return status; }
 
     std::uint64_t idxKPerTok = 0;
     std::uint64_t idxScalePerTok = 0;
-    status = ComputeVllmDsaIndexerBytesPerToken(geom, cfg.kvCacheDtype, cfg.indexerKvDtype,
-                                                idxKPerTok, idxScalePerTok);
+    status = ComputeVllmDsaIndexerBytesPerToken(geom, mainDtype, indexerDtype, idxKPerTok,
+                                                idxScalePerTok);
     if (!status.ok()) { return status; }
 
-    std::vector<LayerRange> ranges;
-    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
-    if (!status.ok()) { return status; }
+    const auto ranges = SplitLayersByPp(spec.numHiddenLayers, cfg.ppLayerCounts);
 
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec.numHiddenLayers, spec.vllm);
     const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
@@ -337,7 +295,6 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
         }
     };
 
-    outPlans.clear();
     outPlans.reserve(cfg.ppSize);
     for (std::uint32_t ppRank = 0; ppRank < cfg.ppSize; ++ppRank) {
         NamespaceSlicePlan plan;
@@ -372,17 +329,11 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
 Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
                        const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
-    if (cfg.baseKvns.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
-    }
     // sglang v0.5.23 memory_pool.py:5371 enforces 64-token physical pages for CUDA DSA
     // (index_kpool=1, no DCP).
     if (cfg.blockSize != kSglangCudaDsaPageSize) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "sglang CUDA DSA direct_linker requires model.block_size=64");
-    }
-    if (cfg.kvCacheDtype.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
     }
 
     std::uint64_t mainPerTok = 0;
@@ -401,15 +352,12 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
     status = ComputeSglangDsaIndexerBytesPerToken(geom, cfg.indexerKvDtype, idxPerTok);
     if (!status.ok()) { return status; }
 
-    std::vector<LayerRange> ranges;
-    status = SplitLayersByPp(spec.numHiddenLayers, cfg.ppSize, cfg.ppLayerCounts, ranges);
-    if (!status.ok()) { return status; }
+    const auto ranges = SplitLayersByPp(spec.numHiddenLayers, cfg.ppLayerCounts);
 
     const std::uint64_t mainSliceBytes = mainPerTok * cfg.blockSize;
     const std::uint64_t draftMainSliceBytes = draftMainPerTok * cfg.blockSize;
     const std::uint64_t idxSliceBytes = idxPerTok * cfg.blockSize;
 
-    outPlans.clear();
     outPlans.reserve(static_cast<std::size_t>(cfg.ppSize) * 2U);
     for (std::uint32_t ppRank = 0; ppRank < cfg.ppSize; ++ppRank) {
         const std::uint32_t stageLayers = ranges[ppRank].end - ranges[ppRank].start;
@@ -437,18 +385,33 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
                           std::vector<NamespaceSlicePlan>& plans)
 {
+    plans.clear();
     const ModelGeometrySpec* spec = nullptr;
     auto status = ResolveModelSpec(engine, modelConfig, spec);
     if (!status.ok()) { return status; }
+    if (modelConfig.baseKvns.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
+    }
+    if (modelConfig.blockSize == 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.block_size must be positive");
+    }
+    const auto device = ToLower(modelConfig.vllm.deviceType);
+    const bool isA5 = device == "a5";
+    if (engine == InferenceEngine::VLLM_ASCEND && device != "a2" && device != "a3" && !isA5) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "unsupported model.vllm.device_type: " + device);
+    }
+    if (modelConfig.kvCacheDtype.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
+    }
 
-    plans.clear();
     const auto* dsa = std::get_if<DsaGeometrySpec>(&spec->geometry);
     if (dsa == nullptr) {
         return Status::Error(StatusCode::UNSUPPORTED,
                              "Unsupported layout for model " + modelConfig.name);
     }
     status = (engine == InferenceEngine::VLLM_ASCEND)
-                 ? ExpandVllmDsa(*spec, *dsa, modelConfig, plans)
+                 ? ExpandVllmDsa(*spec, *dsa, modelConfig, isA5, plans)
                  : ExpandSglangDsa(*spec, *dsa, modelConfig, plans);
     return status;
 }
