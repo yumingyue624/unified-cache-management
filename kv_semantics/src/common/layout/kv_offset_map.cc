@@ -27,9 +27,10 @@
 
 namespace kv {
 
+namespace {
+
 Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32_t alignment,
-                       std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                       std::vector<NamespaceOffsetMap>* outOrdered)
+                       std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid)
 {
     if (plans.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "slice plan list cannot be empty");
@@ -37,16 +38,14 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> built;
     built.reserve(plans.size());
-    std::vector<std::uint32_t> orderedGnsids;
-    orderedGnsids.reserve(plans.size());
 
     std::vector<std::uint32_t> offsets;
     for (const auto& plan : plans) {
         NamespaceOffsetMap entryMap;
         entryMap.namespaceName = plan.namespaceName;
-        entryMap.gnsid = HashNamespace(plan.namespaceName);
+        const auto gnsid = HashNamespace(plan.namespaceName);
 
-        if (const auto dup = built.find(entryMap.gnsid); dup != built.end()) {
+        if (const auto dup = built.find(gnsid); dup != built.end()) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "gnsid collision or duplicate namespace: '" + plan.namespaceName +
                                      "' vs '" + dup->second.namespaceName + "'");
@@ -61,31 +60,25 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
             entryMap.offsetMap.emplace(rawOffset, OffsetMapEntry{offsets[i], length});
             rawOffset += length;
         }
-        entryMap.rawTotalBytes = rawOffset;
         entryMap.isIdentity = entryMap.valueSizeBytes == rawOffset;
 
-        orderedGnsids.push_back(entryMap.gnsid);
-        built.emplace(entryMap.gnsid, std::move(entryMap));
+        built.emplace(gnsid, std::move(entryMap));
     }
 
-    if (outOrdered != nullptr) {
-        outOrdered->clear();
-        outOrdered->reserve(orderedGnsids.size());
-        for (const std::uint32_t gnsid : orderedGnsids) { outOrdered->push_back(built.at(gnsid)); }
-    }
-    outByGnsid = std::move(built);
+    offsetMapsByGnsid = std::move(built);
     return Status::OK();
 }
 
+}  // namespace
+
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            std::uint32_t offsetAlignmentBytes,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
-                           std::vector<NamespaceOffsetMap>* outOrdered)
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid)
 {
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
     if (!status.ok()) { return status; }
-    return BuildOffsetMaps(plans, offsetAlignmentBytes, outByGnsid, outOrdered);
+    return BuildOffsetMaps(plans, offsetAlignmentBytes, offsetMapsByGnsid);
 }
 
 }  // namespace kv

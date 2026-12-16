@@ -25,7 +25,6 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -40,19 +39,16 @@ constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
 constexpr std::uint32_t kSglangCudaDsaPageSize = 64;
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
 
-std::string FormatNamespaceName(std::string_view baseKvns,
-                                std::optional<std::string_view> component = std::nullopt,
-                                std::optional<std::uint32_t> ppRank = std::nullopt)
+std::string FormatNamespaceName(std::string_view baseKvns, std::string_view component,
+                                std::uint32_t ppRank)
 {
     std::string kvns(baseKvns);
-    if (component.has_value() && !component->empty()) {
+    if (!component.empty()) {
         kvns.push_back('_');
-        kvns.append(*component);
+        kvns.append(component);
     }
-    if (ppRank.has_value()) {
-        kvns.append("_pp");
-        kvns.append(std::to_string(*ppRank));
-    }
+    kvns.append("_pp");
+    kvns.append(std::to_string(ppRank));
     return kvns;
 }
 
@@ -307,7 +303,7 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
             plan.namespaceName = cfg.baseKvns;
         } else {
             // PP>1 emits @pp_rank:<r> -> <base>_pp<r>.
-            plan.namespaceName = FormatNamespaceName(cfg.baseKvns, std::nullopt, ppRank);
+            plan.namespaceName = FormatNamespaceName(cfg.baseKvns, "", ppRank);
         }
 
         const LayerRange range = ranges[ppRank];
