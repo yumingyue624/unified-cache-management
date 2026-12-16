@@ -57,7 +57,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 
 // Full 3-layer pipeline: Layer 1 (built-in model spec) -> Layer 2 (expander) -> Layer 3 (builder).
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           int offsetAlignmentBytes,
+                           std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                            std::vector<NamespaceOffsetMap>* outOrdered = nullptr);
 

@@ -118,15 +118,6 @@ TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesClientWithAndWithoutPadding)
     }
 }
 
-TEST(KvOffsetMapTest, RejectsNegativeAlignmentBeforeUnsignedConversion)
-{
-    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    EXPECT_EQ(
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(false), -1, maps)
-            .code,
-        StatusCode::INVALID_ARGUMENT);
-}
-
 TEST(KvOffsetMapTest, ValidatesParsedAndDirectModelInputsBeforeExpansion)
 {
     const auto engine = InferenceEngine::VLLM_ASCEND;

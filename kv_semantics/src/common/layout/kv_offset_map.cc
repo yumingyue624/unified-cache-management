@@ -78,20 +78,14 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 }
 
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           int offsetAlignmentBytes,
+                           std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outByGnsid,
                            std::vector<NamespaceOffsetMap>* outOrdered)
 {
-    if (offsetAlignmentBytes < 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "client.offset_alignment cannot be negative");
-    }
-
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
     if (!status.ok()) { return status; }
-    return BuildOffsetMaps(plans, static_cast<std::uint32_t>(offsetAlignmentBytes), outByGnsid,
-                           outOrdered);
+    return BuildOffsetMaps(plans, offsetAlignmentBytes, outByGnsid, outOrdered);
 }
 
 }  // namespace kv
