@@ -52,7 +52,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     cfg.name = "glm-5.3";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
-    EXPECT_TRUE(spec->supportsSglang);
+    EXPECT_TRUE(spec->sglang.supportsDirectLinker);
 
     cfg.name = "glm-5.3-flash";
     cfg.useLayerwise = false;
@@ -60,7 +60,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     ASSERT_NE(spec, nullptr);
     ASSERT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry));
     EXPECT_EQ(std::get<HybridKdaDsaGeometrySpec>(spec->geometry).fullAttnLayerIds.size(), 11U);
-    EXPECT_FALSE(spec->supportsSglang);
+    EXPECT_FALSE(spec->sglang.supportsDirectLinker);
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code, StatusCode::UNSUPPORTED);
     EXPECT_EQ(spec, nullptr);
 
@@ -77,6 +77,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
               StatusCode::INVALID_ARGUMENT);
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
+    EXPECT_TRUE(spec->sglang.supportsDirectLinker);
     ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec->geometry));
     EXPECT_EQ(spec->numHiddenLayers, 40U);
     EXPECT_EQ(spec->numNextnPredictLayers, 3U);

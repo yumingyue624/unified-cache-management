@@ -118,6 +118,10 @@ struct VllmEngineSpec {
     std::vector<std::uint32_t> indexerLayerIndices;
 };
 
+struct SglangEngineSpec {
+    bool supportsDirectLinker{false};
+};
+
 // Geometry for pure DSA / MLA models (e.g. GLM-5.2, GLM-5.3).
 struct DsaGeometrySpec {
     std::uint32_t kvLoraRank{0};
@@ -152,13 +156,13 @@ struct Dsv4GeometrySpec {
 
 using ArchGeometrySpec = std::variant<DsaGeometrySpec, HybridKdaDsaGeometrySpec, Dsv4GeometrySpec>;
 
-// Pure declarative model geometry and supported inference engines (Layer 1).
+// Pure declarative model geometry and engine capabilities (Layer 1).
 struct ModelGeometrySpec {
     std::uint32_t numHiddenLayers{0};
     std::uint32_t numNextnPredictLayers{0};
     ArchGeometrySpec geometry;
     VllmEngineSpec vllm;
-    bool supportsSglang{false};
+    SglangEngineSpec sglang;
 };
 
 // Parse and validate common options. Without model.* fields the layout stays disabled.
