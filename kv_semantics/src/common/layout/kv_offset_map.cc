@@ -60,7 +60,6 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
             entryMap.offsetMap.emplace(rawOffset, OffsetMapEntry{offsets[i], length});
             rawOffset += length;
         }
-        entryMap.isIdentity = entryMap.valueSizeBytes == rawOffset;
 
         built.emplace(gnsid, std::move(entryMap));
     }

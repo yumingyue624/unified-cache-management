@@ -203,7 +203,6 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     const auto& nsMap = mapsByGnsid.at(HashNamespace("tenant-a"));
     EXPECT_EQ(nsMap.namespaceName, "tenant-a");
     EXPECT_EQ(nsMap.valueSizeBytes, 6904320U);
-    EXPECT_FALSE(nsMap.isIdentity);
     EXPECT_EQ(nsMap.offsetMap.size(), 120U);
 
     ExpectSlices(mapsByGnsid, "tenant-a", GlmVllmSlices(0, 78, {83968}, {16384, 256}));
@@ -322,7 +321,6 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.at(147456U).expectedLength,
               32768U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).valueSizeBytes, 12189696U);
-    EXPECT_TRUE(mapsByGnsid.at(HashNamespace("tenant-a")).isIdentity);
 
     // Production int8 alias + fp8 indexer (4 B/tok FP32 scale -> 512 B/slice, all 512B-aligned).
     auto int8Fp8Cfg = MakeGlm52VllmConfig(true);
@@ -332,7 +330,6 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, int8Fp8Cfg, kTestOffsetAlignment,
                                     mapsByGnsid)
                     .ok());
-    EXPECT_TRUE(mapsByGnsid.at(HashNamespace("tenant-a")).isIdentity);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.at(100352U).expectedLength, 512U);
 
     // MTP layer (1 extra layer with active indexer) at PP=1 -> tenant-a (vllm-ascend v0.30.0).
@@ -466,7 +463,6 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     // Main KV: 78 * 41,984 = 3,274,752 B (all 512B-aligned, retains map for uniform validation).
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).namespaceName, "tenant-a_k_pp0");
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).valueSizeBytes, 3274752U);
-    EXPECT_TRUE(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).isIdentity);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).offsetMap.size(), 78U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).offsetMap.at(41984U).asuOffset,
               41984U);
@@ -475,7 +471,6 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_indexer_pp0")).namespaceName,
               "tenant-a_indexer_pp0");
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_indexer_pp0")).valueSizeBytes, 678656U);
-    EXPECT_FALSE(mapsByGnsid.at(HashNamespace("tenant-a_indexer_pp0")).isIdentity);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_indexer_pp0")).offsetMap.size(), 78U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_indexer_pp0")).offsetMap.at(8448U).asuOffset,
               8704U);
@@ -636,7 +631,6 @@ TEST(KvOffsetMapTest, SglangPreservesPlanOrderAndUsesConfiguredAlignment)
         ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, alignment, maps).ok());
         const auto& indexer = maps.at(id);
         const auto stride = alignment == 0 ? 8448U : 9216U;
-        EXPECT_EQ(indexer.isIdentity, alignment == 0);
         EXPECT_EQ(indexer.offsetMap.at(8448U).asuOffset, stride);
         EXPECT_EQ(indexer.valueSizeBytes, 77U * stride + 8448U);
     }
