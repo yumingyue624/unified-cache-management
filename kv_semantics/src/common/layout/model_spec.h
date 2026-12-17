@@ -139,6 +139,8 @@ struct HybridKdaDsaGeometrySpec {
     std::uint32_t linearHeadDim{0};
     std::uint32_t linearConvKernelDim{0};
     std::vector<std::uint32_t> fullAttnLayerIds;
+
+    std::uint32_t VllmBlockAlignment() const;
 };
 
 // Compressed KV source layer descriptor for DeepSeek-V4 models.
@@ -150,6 +152,8 @@ struct Dsv4KvSourceSpec {
 
 // Geometry for DeepSeek-V4 multi-ratio compressed + SWA models (e.g. DeepSeek-V4.1-Flash).
 struct Dsv4GeometrySpec {
+    static constexpr std::uint32_t kA5IndexFoldRows = 8;
+
     std::uint32_t headDim{0};
     std::uint32_t indexHeadDim{0};
     std::vector<Dsv4KvSourceSpec> kvSources;
