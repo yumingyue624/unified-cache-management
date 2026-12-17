@@ -86,11 +86,6 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps)
 {
     outOffsetMaps.clear();
-    // Programmatic clients can bypass LoadFromFile, including in non-model mode.
-    if (config.offsetAlignmentBytes < 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "client.offset_alignment cannot be negative");
-    }
     KvModelConfig model;
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
