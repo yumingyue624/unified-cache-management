@@ -33,7 +33,7 @@ namespace {
 TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 {
     KvModelConfig cfg;
-    cfg.kvCacheDtype = "bf16";
+    cfg.kvCacheDtype = CacheDtype::BF16;
     const ModelGeometrySpec* spec = nullptr;
 
     cfg.name = "GLM-5.2";
@@ -72,7 +72,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     cfg.mtpLayers = 0;
     cfg.vllm.numSpeculativeTokens = 0;
     cfg.name = "deepseek-v4.1-flash";
-    cfg.kvCacheDtype.clear();
+    cfg.kvCacheDtype = CacheDtype::UNSPECIFIED;
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
@@ -97,7 +97,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
 {
     KvModelConfig cfg;
-    cfg.kvCacheDtype = "bf16";
+    cfg.kvCacheDtype = CacheDtype::BF16;
     const ModelGeometrySpec* spec = nullptr;
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
@@ -162,14 +162,14 @@ TEST(ModelConfigTest, ReadsVllmOptionsAndResolvesModel)
     ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model).ok());
     EXPECT_EQ(model.baseKvns, "tenant-a");
     EXPECT_EQ(model.blockSize, 128U);
-    EXPECT_EQ(model.kvCacheDtype, "bf16");
-    EXPECT_EQ(model.indexerKvDtype, "bf16");
+    EXPECT_EQ(model.kvCacheDtype, CacheDtype::BF16);
+    EXPECT_EQ(model.indexerKvDtype, CacheDtype::BF16);
     EXPECT_EQ(model.tpSize, 8U);
     EXPECT_FALSE(model.useLayerwise);
     EXPECT_EQ(model.vllm.deviceType, AscendDeviceType::A2);
     EXPECT_EQ(model.mtpLayers, 1U);
     EXPECT_EQ(model.vllm.numSpeculativeTokens, 2U);
-    EXPECT_EQ(model.vllm.mambaCacheDtype, "float32");
+    EXPECT_EQ(model.vllm.mambaCacheDtype, MambaCacheDtype::FP32);
     const ModelGeometrySpec* spec = nullptr;
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, model, spec).ok());
     EXPECT_TRUE(std::holds_alternative<HybridKdaDsaGeometrySpec>(spec->geometry));
@@ -191,8 +191,8 @@ TEST(ModelConfigTest, ReadsSglangDraftAndPipelineOptions)
     ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).ok());
     EXPECT_EQ(model.ppSize, 2U);
     EXPECT_EQ(model.ppLayerCounts, (std::vector<std::uint32_t>{40, 38}));
-    EXPECT_EQ(model.sglang.attentionBackend, "trtllm");
-    EXPECT_EQ(model.sglang.draftKvDtype, "bf16");
+    EXPECT_EQ(model.sglang.attentionBackend, SglangAttentionBackend::TRTLLM);
+    EXPECT_EQ(model.sglang.draftKvDtype, CacheDtype::BF16);
 }
 
 TEST(ModelConfigTest, ReadsDeepSeekLayoutSeparatelyFromDtype)
@@ -207,8 +207,8 @@ TEST(ModelConfigTest, ReadsDeepSeekLayoutSeparatelyFromDtype)
         {"model.sglang.enable_encoder_swa_bounded_replay", "true"               }
     };
     ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).ok());
-    EXPECT_EQ(model.kvCacheDtype, "fp8_e4m3");
-    EXPECT_EQ(model.sglang.kvLayout, "v41_fp8_new");
+    EXPECT_EQ(model.kvCacheDtype, CacheDtype::FP8_E4M3);
+    EXPECT_EQ(model.sglang.kvLayout, SglangKvLayout::V41_FP8_NEW);
     EXPECT_TRUE(model.sglang.enableEncoderSwaBoundedReplay);
 }
 
@@ -246,13 +246,12 @@ TEST(ModelConfigTest, RequiresConsistentPipelinePartition)
         {"model.pp_size",        "2"       }
     };
     const auto build = [&] {
-        auto status = BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
-        if (!status.ok()) { return status; }
-        const ModelGeometrySpec* spec = nullptr;
-        return ResolveModelSpec(InferenceEngine::VLLM_ASCEND, model, spec);
+        return BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
     };
     EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
     attrs["model.pp_layer_counts"] = "78";
+    EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
+    attrs["model.pp_layer_counts"] = "78,0";
     EXPECT_EQ(build().code, StatusCode::INVALID_ARGUMENT);
     attrs.erase("model.pp_size");
     attrs["model.pp_layer_counts"] = "40,38";
@@ -263,12 +262,10 @@ TEST(ModelSpecTest, ValidatesPipelineCountsForEveryModel)
 {
     const ModelGeometrySpec* spec = nullptr;
     KvModelConfig cfg;
-    cfg.kvCacheDtype = "bf16";
+    cfg.kvCacheDtype = CacheDtype::BF16;
     const auto engine = InferenceEngine::VLLM_ASCEND;
     cfg.name = "glm-5.2";
     cfg.ppSize = 2;
-    cfg.ppLayerCounts = {78, 0};
-    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
     cfg.ppLayerCounts = {40, 39};
     EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
     cfg.ppSize = 1;
@@ -276,11 +273,69 @@ TEST(ModelSpecTest, ValidatesPipelineCountsForEveryModel)
     cfg.name = "glm-5.3-flash";
     EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
     cfg.name = "deepseek-v4.1-flash";
+    cfg.sglang.kvLayout = SglangKvLayout::V41;
     EXPECT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
     cfg.ppLayerCounts = {39};
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
     EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(ModelConfigTest, ParsesCacheAliasesAndKeepsMambaAutoSeparate)
+{
+    KvModelConfig model;
+    std::unordered_map<std::string, std::string> attrs = {
+        {"model.name",                   "glm-5.2" },
+        {"model.base_kvns",              "tenant-a"},
+        {"model.block_size",             "128"     },
+        {"model.kv_cache_dtype",         "BFloat16"},
+        {"model.indexer_kv_dtype",       "C4"      },
+        {"model.vllm.mamba_cache_dtype", "Auto"    }
+    };
+    const auto parse = [&] {
+        return BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
+    };
+    ASSERT_TRUE(parse().ok());
+    EXPECT_EQ(model.kvCacheDtype, CacheDtype::BF16);
+    EXPECT_EQ(model.indexerKvDtype, CacheDtype::MXFP4);
+    EXPECT_EQ(model.vllm.mambaCacheDtype, MambaCacheDtype::AUTO);
+    attrs["model.kv_cache_dtype"] = "float16";
+    attrs["model.indexer_kv_dtype"] = "fp8";
+    attrs["model.vllm.mamba_cache_dtype"] = "FP32";
+    ASSERT_TRUE(parse().ok());
+    EXPECT_EQ(model.kvCacheDtype, CacheDtype::FP16);
+    EXPECT_EQ(model.indexerKvDtype, CacheDtype::FP8);
+    EXPECT_EQ(model.vllm.mambaCacheDtype, MambaCacheDtype::FP32);
+    attrs["model.kv_cache_dtype"] = "auto";
+    EXPECT_EQ(parse().code, StatusCode::UNSUPPORTED);
+    attrs["model.kv_cache_dtype"] = "fp8";
+    attrs["model.vllm.mamba_cache_dtype"] = "int8";
+    EXPECT_EQ(parse().code, StatusCode::UNSUPPORTED);
+}
+
+TEST(ModelConfigTest, RejectsUnknownCacheOptionsDuringParsing)
+{
+    KvModelConfig model;
+    for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+             {"model.sglang.attention_backend", "prims_ts"    },
+             {"model.sglang.attention_backend", "aiter_sparse"},
+             {"model.sglang.kv_layout",         "unknown"     },
+             {"model.kv_cache_dtype",           "npu_a5"      },
+             {"model.indexer_kv_dtype",         "auto"        },
+             {"model.sglang.draft_kv_dtype",    "auto"        }
+    }) {
+        const auto status = BuildModelConfigFromAttrs(
+            {
+                {"model.name",       "glm-5.2" },
+                {"model.base_kvns",  "tenant-a"},
+                {"model.block_size", "64"      },
+                {key,                value     }
+        },
+            InferenceEngine::SGLANG, model);
+        EXPECT_EQ(status.code, StatusCode::UNSUPPORTED);
+        EXPECT_NE(status.message.find(key), std::string::npos);
+        EXPECT_NE(status.message.find(value), std::string::npos);
+    }
 }
 
 TEST(ModelConfigTest, RejectsInvalidValuesAndUnknownKeys)
