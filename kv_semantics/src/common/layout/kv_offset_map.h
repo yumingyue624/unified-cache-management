@@ -34,23 +34,22 @@
 
 namespace kv {
 
-// Single full-slice entry inside a NamespaceOffsetMap (O(1) hot-path lookup).
 struct OffsetMapEntry {
     std::uint32_t asuOffset{0};
     std::uint32_t expectedLength{0};
 };
 
-// Complete read-only offset layout for one final ASU namespace (Layer 3 output).
+// Maps each unpadded slice offset to its ASU byte offset and expected length.
 struct NamespaceOffsetMap {
     std::string namespaceName;
     std::size_t valueSizeBytes{0};
     bool isIdentity{false};
-    // Kept populated even when isIdentity == true so the hot path performs uniform
-    // rawOffset + length == expectedLength validation across all model namespaces.
+    // Identity maps still need entries to validate slice boundaries and lengths.
     std::unordered_map<std::uint32_t, OffsetMapEntry> offsetMap;
 };
 
-// Full 3-layer pipeline: Layer 1 (built-in model spec) -> Layer 2 (expander) -> Layer 3 (builder).
+// Builds one offset map per namespace, keyed by GNSID. Zero alignment preserves raw offsets.
+// For merged namespaces, source ranges use offsets before alignment.
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
@@ -61,8 +60,7 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
                            NamespaceMappings& mappings);
 
-// Stateless per-batch O(1) offset aligner with gnsid caching and manual namespace passthrough.
-// Keeps offset map lookup, exact slice-length verification, and 24-bit wire cap self-contained.
+// Caches the last namespace lookup for consecutive entries in the same batch.
 struct OffsetMapAligner {
     const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps;
     const std::unordered_map<std::uint32_t, std::size_t>& valueSizes;

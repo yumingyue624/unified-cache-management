@@ -44,6 +44,7 @@ struct NamespaceSource {
 
 struct NamespaceSlicePlan {
     std::string namespaceName;
+    // Slice lengths in bytes, ordered by raw offset before ASU alignment.
     std::vector<std::uint64_t> sliceLengths;
     std::vector<NamespaceSource> sources{};
 };
@@ -51,7 +52,7 @@ struct NamespaceSlicePlan {
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
                           std::vector<NamespaceSlicePlan>& plans);
 
-// Size-only callers omit sliceOffsets. The final slice has no trailing padding.
+// Aligns each slice start and returns the byte size without trailing padding.
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignment,
                             std::size_t& valueSize,
                             std::vector<std::uint32_t>* sliceOffsets = nullptr);

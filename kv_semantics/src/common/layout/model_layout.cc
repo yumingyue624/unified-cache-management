@@ -208,10 +208,6 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHi
     return active;
 }
 
-// -----------------------------------------------------------------------------
-// Layer 2: Reusable C++ layout expanders dispatched by (engine, geometry)
-// -----------------------------------------------------------------------------
-
 Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
                      const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {

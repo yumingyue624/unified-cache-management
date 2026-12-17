@@ -157,7 +157,7 @@ struct Dsv4GeometrySpec {
 
 using ArchGeometrySpec = std::variant<DsaGeometrySpec, HybridKdaDsaGeometrySpec, Dsv4GeometrySpec>;
 
-// Pure declarative model geometry and engine capabilities (Layer 1).
+// Built-in model dimensions and engine capabilities shared across deployments.
 struct ModelGeometrySpec {
     std::uint32_t numHiddenLayers{0};
     std::uint32_t numNextnPredictLayers{0};
