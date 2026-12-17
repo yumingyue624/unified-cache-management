@@ -22,6 +22,7 @@
  * SOFTWARE.
  * */
 #include "model_spec.h"
+#include <numeric>
 #include <string_view>
 #include <utility>
 #include "parser_common.h"
@@ -106,6 +107,53 @@ const ModelGeometrySpec* GetModelSpec(std::string_view name)
     return nullptr;
 }
 
+Status ValidateSglangOptions(const SglangModelOptions& options, const ModelGeometrySpec& spec)
+{
+    const auto backend = options.attentionBackend;
+    const auto layout = options.kvLayout;
+    if (!std::holds_alternative<Dsv4GeometrySpec>(spec.geometry)) {
+        if (layout != SglangKvLayout::UNSPECIFIED) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.sglang.kv_layout is only supported for DeepSeek-V4.1-Flash");
+        }
+        if (backend == SglangAttentionBackend::FLASHMLA_MEGA) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "model.sglang.attention_backend=flashmla_mega is unsupported for DSA");
+        }
+        return Status::OK();
+    }
+    if (backend == SglangAttentionBackend::TRTLLM) {
+        if (layout != SglangKvLayout::UNSPECIFIED && layout != SglangKvLayout::UNIFORM_FP8) {
+            return Status::Error(StatusCode::UNSUPPORTED,
+                                 "trtllm only supports model.sglang.kv_layout=uniform_fp8");
+        }
+        return Status::OK();
+    }
+    if (backend != SglangAttentionBackend::FLASHMLA &&
+        backend != SglangAttentionBackend::FLASHMLA_MEGA) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "DeepSeek-V4.1-Flash requires "
+                             "model.sglang.attention_backend=flashmla, flashmla_mega or trtllm");
+    }
+    if (layout == SglangKvLayout::UNSPECIFIED) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "FP8 alone does not determine the packed layout. Set model.sglang.kv_layout");
+    }
+    if (layout == SglangKvLayout::UNIFORM_FP8) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "model.sglang.kv_layout=uniform_fp8 requires model.sglang.attention_backend=trtllm");
+    }
+    if (backend == SglangAttentionBackend::FLASHMLA_MEGA && layout == SglangKvLayout::V4) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "flashmla_mega does not support model.sglang.kv_layout=v4");
+    }
+    return Status::OK();
+}
+
 Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelConfig,
                              const ModelGeometrySpec& spec)
 {
@@ -128,38 +176,27 @@ Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelC
     }
     const bool hardwareLayout = engine == InferenceEngine::VLLM_ASCEND &&
                                 std::holds_alternative<Dsv4GeometrySpec>(spec.geometry);
-    if (!hardwareLayout && modelConfig.kvCacheDtype.empty()) {
+    if (!hardwareLayout && modelConfig.kvCacheDtype == CacheDtype::UNSPECIFIED) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
+    }
+    if (engine == InferenceEngine::SGLANG) {
+        return ValidateSglangOptions(modelConfig.sglang, spec);
     }
     return Status::OK();
 }
 
 Status ValidatePipeline(const KvModelConfig& cfg, const ModelGeometrySpec& spec)
 {
-    if (cfg.ppSize == 0 || cfg.ppSize > spec.numHiddenLayers) {
+    if (cfg.ppSize > spec.numHiddenLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.pp_size must be in [1, num_hidden_layers]");
     }
     if (cfg.ppSize > 1 && !std::holds_alternative<DsaGeometrySpec>(spec.geometry)) {
         return Status::Error(StatusCode::UNSUPPORTED, cfg.name + " only supports model.pp_size=1");
     }
-    if (cfg.ppLayerCounts.empty()) {
-        if (cfg.ppSize == 1) { return Status::OK(); }
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.pp_layer_counts is required when model.pp_size > 1");
-    }
-    if (cfg.ppLayerCounts.size() != cfg.ppSize) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.pp_layer_counts length must match model.pp_size");
-    }
-    std::uint64_t total = 0;
-    for (const auto count : cfg.ppLayerCounts) {
-        if (count == 0) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "model.pp_layer_counts entries must be > 0");
-        }
-        total += count;
-    }
+    if (cfg.ppLayerCounts.empty()) { return Status::OK(); }
+    const auto total =
+        std::accumulate(cfg.ppLayerCounts.begin(), cfg.ppLayerCounts.end(), std::uint64_t{0});
     if (total != spec.numHiddenLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "sum(model.pp_layer_counts) must equal num_hidden_layers");
@@ -185,14 +222,9 @@ Status ValidateModelOptions(const KvModelConfig& modelConfig, const ModelGeometr
                                  "model.vllm.num_speculative_tokens in [1, 7], or both zero");
         }
     }
-    if (!modelConfig.sglang.draftKvDtype.empty() && modelConfig.mtpLayers == 0) {
+    if (modelConfig.sglang.draftKvDtype != CacheDtype::UNSPECIFIED && modelConfig.mtpLayers == 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.sglang.draft_kv_dtype requires model.mtp_layers > 0");
-    }
-    if (!modelConfig.sglang.kvLayout.empty() &&
-        !std::holds_alternative<Dsv4GeometrySpec>(spec.geometry)) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.sglang.kv_layout is only supported for DeepSeek-V4.1-Flash");
     }
     return Status::OK();
 }

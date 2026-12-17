@@ -34,19 +34,60 @@ namespace kv {
 
 enum class AscendDeviceType { A2, A3, A5 };
 
+enum class CacheDtype {
+    UNSPECIFIED,
+    BF16,
+    FP16,
+    INT8,
+    C8,
+    FP8,
+    FP8_E4M3,
+    FP4,
+    MXFP4,
+    TURBOQUANT_4BIT_NC
+};
+
+enum class MambaCacheDtype { AUTO, BF16, FP32 };
+
+enum class SglangKvLayout {
+    UNSPECIFIED,
+    V4,
+    V41,
+    V41_NEW,
+    V41_FP4,
+    V41_FP4_NEW,
+    V41_FP8,
+    V41_FP8_NEW,
+    UNIFORM_FP8
+};
+
+enum class SglangAttentionBackend {
+    FLASHMLA,
+    FLASHMLA_KV,
+    FLASHMLA_AUTO,
+    FLASHMLA_SPARSE,
+    FLASHMLA_SPARSE_Q8,
+    FLASHMLA_MEGA,
+    FLASHINFER_SPARSE_MLA,
+    TRITON_SPARSE_MLA,
+    FA3,
+    TILELANG,
+    TRTLLM
+};
+
 struct VllmModelOptions {
     AscendDeviceType deviceType{AscendDeviceType::A5};
     // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};
     // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).
-    std::string mambaCacheDtype{"auto"};
+    MambaCacheDtype mambaCacheDtype{MambaCacheDtype::AUTO};
     std::uint64_t layerwiseMaxTransferBytes{0};
 };
 
 struct SglangModelOptions {
-    std::string attentionBackend{"flashmla"};
-    std::string kvLayout;
-    std::string draftKvDtype;
+    SglangAttentionBackend attentionBackend{SglangAttentionBackend::FLASHMLA};
+    SglangKvLayout kvLayout{SglangKvLayout::UNSPECIFIED};
+    CacheDtype draftKvDtype{CacheDtype::UNSPECIFIED};
     bool enableEncoderSwaBoundedReplay{false};
 };
 
@@ -54,8 +95,8 @@ struct KvModelConfig {
     std::string name;
     std::string baseKvns;
     std::uint32_t blockSize{0};
-    std::string kvCacheDtype;
-    std::string indexerKvDtype;
+    CacheDtype kvCacheDtype{CacheDtype::UNSPECIFIED};
+    CacheDtype indexerKvDtype{CacheDtype::UNSPECIFIED};
     std::uint32_t ppSize{1};
     std::vector<std::uint32_t> ppLayerCounts;
     std::uint32_t tpSize{1};
