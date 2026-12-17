@@ -134,24 +134,13 @@ Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
                                     std::uint64_t length)
 {
     if (gnsid != lastGnsid) {
+        const auto nsIt = offsetMaps.find(gnsid);
+        if (nsIt == offsetMaps.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "offset map not configured for gnsid=" + std::to_string(gnsid));
+        }
         lastGnsid = gnsid;
-        activeMap = nullptr;
-        passthroughLimit = 0;
-        if (const auto nsIt = offsetMaps.find(gnsid); nsIt != offsetMaps.end()) {
-            activeMap = &nsIt->second;
-        } else if (const auto size = valueSizes.find(gnsid); size != valueSizes.end()) {
-            // Manually configured namespaces may have no slice plan.
-            passthroughLimit = size->second;
-        }
-    }
-
-    if (activeMap == nullptr) {
-        if (passthroughLimit > 0 && offset == 0 && length > 0 &&
-            length <= kMaxProtocolSliceLength && length <= passthroughLimit) {
-            return Status::OK();
-        }
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "offset map not configured for gnsid=" + std::to_string(gnsid));
+        activeMap = &nsIt->second;
     }
 
     const auto offIt = activeMap->offsetMap.find(offset);

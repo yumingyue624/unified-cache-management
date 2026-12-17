@@ -443,7 +443,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
     ctx->prerequisite = options.prerequisite;
     ctx->viewSnapshot = snapshot;
     ctx->entries.reserve(entries.size());
-    OffsetMapAligner aligner{offsetMaps_, valueSizesByGnsid_};
+    OffsetMapAligner aligner{offsetMaps_};
     for (const auto& entry : entries) {
         ResolvedKVBuffer resolvedKVBuffer;
         auto status = keyResolver_->Resolve(entry.key, options.kvns, resolvedKVBuffer.key);
