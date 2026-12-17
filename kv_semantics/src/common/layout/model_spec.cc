@@ -30,6 +30,8 @@
 namespace kv {
 namespace {
 
+constexpr std::uint32_t kVllmKernelBlockSize = 128;
+
 ModelGeometrySpec BuildGlmDsaSpec()
 {
     ModelGeometrySpec spec;
@@ -107,23 +109,139 @@ const ModelGeometrySpec* GetModelSpec(std::string_view name)
     return nullptr;
 }
 
-Status ValidateSglangOptions(const SglangModelOptions& options, const ModelGeometrySpec& spec)
+bool Is16BitCache(CacheDtype dtype)
+{ return dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16; }
+
+bool IsSglangFp8(CacheDtype dtype)
+{ return dtype == CacheDtype::FP8 || dtype == CacheDtype::FP8_E4M3; }
+
+Status ValidateVllmDsa(const KvModelConfig& cfg)
 {
-    const auto backend = options.attentionBackend;
-    const auto layout = options.kvLayout;
-    if (!std::holds_alternative<Dsv4GeometrySpec>(spec.geometry)) {
-        if (layout != SglangKvLayout::UNSPECIFIED) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "model.sglang.kv_layout is only supported for DeepSeek-V4.1-Flash");
-        }
-        if (backend == SglangAttentionBackend::FLASHMLA_MEGA) {
-            return Status::Error(
-                StatusCode::UNSUPPORTED,
-                "model.sglang.attention_backend=flashmla_mega is unsupported for DSA");
-        }
-        return Status::OK();
+    const auto main = cfg.kvCacheDtype;
+    const auto indexer = cfg.indexerKvDtype;
+    if (main == CacheDtype::TURBOQUANT_4BIT_NC && cfg.vllm.deviceType == AscendDeviceType::A5) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "model.kv_cache_dtype=turboquant_4bit_nc requires Ascend A2 or A3");
     }
+    if (indexer == CacheDtype::UNSPECIFIED && !Is16BitCache(main)) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "Set model.indexer_kv_dtype to the effective indexer dtype for quantized GLM KV");
+    }
+    if (indexer != CacheDtype::UNSPECIFIED && !Is16BitCache(indexer) &&
+        indexer != CacheDtype::INT8 && indexer != CacheDtype::FP8 && indexer != CacheDtype::MXFP4) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "vllm_ascend DSA requires model.indexer_kv_dtype=bf16, fp16, int8, fp8 or mxfp4/c4");
+    }
+    return Status::OK();
+}
+
+Status ValidateVllmHybrid(const KvModelConfig& cfg, const HybridKdaDsaGeometrySpec& geom)
+{
+    // vLLM-Ascend glm5next/kda.py reserves one of eight recurrent slots for verification.
+    constexpr std::uint32_t kMaxSpeculativeTokens = 7;
+    const auto tokens = cfg.vllm.numSpeculativeTokens;
+    const bool mtpEnabled = cfg.mtpLayers > 0;
+    const bool speculativeEnabled = tokens > 0;
+    if (mtpEnabled != speculativeEnabled || tokens > kMaxSpeculativeTokens) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "GLM-5.3-Flash MTP requires model.mtp_layers=1 and "
+                             "model.vllm.num_speculative_tokens in [1, 7], or both zero");
+    }
+    if (geom.linearNumHeads % cfg.tpSize != 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.tp_size must divide linear_num_heads (" +
+                                 std::to_string(geom.linearNumHeads) + "), got " +
+                                 std::to_string(cfg.tpSize));
+    }
+    if (cfg.indexerKvDtype != CacheDtype::UNSPECIFIED && cfg.indexerKvDtype != CacheDtype::BF16) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "vllm_ascend hybrid_kda_dsa requires model.indexer_kv_dtype=bf16/bfloat16");
+    }
+    return Status::OK();
+}
+
+Status ValidateVllmDsv4(const KvModelConfig& cfg, const Dsv4GeometrySpec& geom,
+                        std::uint32_t numLayers)
+{
+    const auto slots = geom.kvSources.size();
+    if (slots == 0 || numLayers % slots != 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid SWA group size");
+    }
+    // Every block must contain whole compressed rows and, on A5, whole folded index pages.
+    auto alignment =
+        cfg.vllm.deviceType == AscendDeviceType::A5 ? Dsv4GeometrySpec::kA5IndexFoldRows : 1U;
+    for (const auto& source : geom.kvSources) {
+        alignment = std::lcm(alignment, source.compressRatio);
+    }
+    if (cfg.blockSize % alignment != 0) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "vllm_ascend deepseek-v4.1-flash requires model.block_size to be a multiple of " +
+                std::to_string(alignment));
+    }
+    return Status::OK();
+}
+
+Status ValidateVllmOptions(const KvModelConfig& cfg, const ModelGeometrySpec& spec)
+{
+    if (const auto* dsv4 = std::get_if<Dsv4GeometrySpec>(&spec.geometry)) {
+        return ValidateVllmDsv4(cfg, *dsv4, spec.numHiddenLayers);
+    }
+    const auto* hybrid = std::get_if<HybridKdaDsaGeometrySpec>(&spec.geometry);
+    const auto alignment = hybrid ? hybrid->VllmBlockAlignment() : kVllmKernelBlockSize;
+    if (cfg.blockSize % alignment != 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "vllm_ascend requires model.block_size to be a multiple of " +
+                                 std::to_string(alignment) + " for " + cfg.name);
+    }
+    const auto main = cfg.kvCacheDtype;
+    const bool packed =
+        main == CacheDtype::INT8 || main == CacheDtype::C8 || main == CacheDtype::FP8;
+    const bool turboQuant = !hybrid && main == CacheDtype::TURBOQUANT_4BIT_NC;
+    if (!Is16BitCache(main) && !packed && !turboQuant) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "unsupported vllm_ascend model.kv_cache_dtype for " + cfg.name +
+                (hybrid ? " (expected bf16, fp16, int8, c8 or fp8)"
+                        : " (expected bf16, fp16, int8, c8, fp8 or turboquant_4bit_nc)"));
+    }
+    if ((main == CacheDtype::FP8 || (!hybrid && cfg.indexerKvDtype == CacheDtype::FP8)) &&
+        cfg.vllm.deviceType != AscendDeviceType::A5) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "vLLM-Ascend FP8 attention requires model.vllm.device_type=a5");
+    }
+    return hybrid ? ValidateVllmHybrid(cfg, *hybrid) : ValidateVllmDsa(cfg);
+}
+
+Status ValidateSglangDsa(const KvModelConfig& cfg)
+{
+    if (cfg.blockSize != 64) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "sglang CUDA DSA direct_linker requires model.block_size=64");
+    }
+    const auto draft = cfg.sglang.draftKvDtype;
+    if (!Is16BitCache(cfg.kvCacheDtype) && !IsSglangFp8(cfg.kvCacheDtype)) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "sglang DSA requires model.kv_cache_dtype=bf16, fp16, fp8 or fp8_e4m3");
+    }
+    if (draft != CacheDtype::UNSPECIFIED && !Is16BitCache(draft) && !IsSglangFp8(draft)) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "sglang DSA requires model.sglang.draft_kv_dtype=bf16, fp16, fp8 or fp8_e4m3");
+    }
+    if (cfg.indexerKvDtype != CacheDtype::UNSPECIFIED && !IsSglangFp8(cfg.indexerKvDtype)) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "sglang DSA requires model.indexer_kv_dtype=fp8_e4m3 or fp8");
+    }
+    return Status::OK();
+}
+
+Status ValidateSglangDsv4Backend(SglangAttentionBackend backend, SglangKvLayout layout)
+{
     if (backend == SglangAttentionBackend::TRTLLM) {
         if (layout != SglangKvLayout::UNSPECIFIED && layout != SglangKvLayout::UNIFORM_FP8) {
             return Status::Error(StatusCode::UNSUPPORTED,
@@ -154,6 +272,45 @@ Status ValidateSglangOptions(const SglangModelOptions& options, const ModelGeome
     return Status::OK();
 }
 
+Status ValidateSglangOptions(const KvModelConfig& cfg, const ModelGeometrySpec& spec)
+{
+    if (cfg.sglang.draftKvDtype != CacheDtype::UNSPECIFIED && cfg.mtpLayers == 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "model.sglang.draft_kv_dtype requires model.mtp_layers > 0");
+    }
+    const auto backend = cfg.sglang.attentionBackend;
+    const auto layout = cfg.sglang.kvLayout;
+    if (!std::holds_alternative<Dsv4GeometrySpec>(spec.geometry)) {
+        if (layout != SglangKvLayout::UNSPECIFIED) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "model.sglang.kv_layout is only supported for DeepSeek-V4.1-Flash");
+        }
+        if (backend == SglangAttentionBackend::FLASHMLA_MEGA) {
+            return Status::Error(
+                StatusCode::UNSUPPORTED,
+                "model.sglang.attention_backend=flashmla_mega is unsupported for DSA");
+        }
+        return ValidateSglangDsa(cfg);
+    }
+    if (!IsSglangFp8(cfg.kvCacheDtype)) {
+        return Status::Error(
+            StatusCode::UNSUPPORTED,
+            "SGLang DeepSeek-V4.1-Flash requires model.kv_cache_dtype=fp8 or fp8_e4m3");
+    }
+    // CUDA paged SWA uses 256 tokens, divisible by both DeepSeek compression ratios (1 and 2).
+    if (cfg.blockSize != 256) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "sglang CUDA deepseek-v4.1-flash paged SWA requires model.block_size=256");
+    }
+    if (cfg.indexerKvDtype != CacheDtype::UNSPECIFIED && cfg.indexerKvDtype != CacheDtype::FP4) {
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "SGLang DeepSeek-V4.1-Flash requires model.indexer_kv_dtype=fp4");
+    }
+    return ValidateSglangDsv4Backend(backend, layout);
+}
+
 Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelConfig,
                              const ModelGeometrySpec& spec)
 {
@@ -179,9 +336,6 @@ Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelC
     if (!hardwareLayout && modelConfig.kvCacheDtype == CacheDtype::UNSPECIFIED) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
     }
-    if (engine == InferenceEngine::SGLANG) {
-        return ValidateSglangOptions(modelConfig.sglang, spec);
-    }
     return Status::OK();
 }
 
@@ -204,32 +358,21 @@ Status ValidatePipeline(const KvModelConfig& cfg, const ModelGeometrySpec& spec)
     return Status::OK();
 }
 
-Status ValidateModelOptions(const KvModelConfig& modelConfig, const ModelGeometrySpec& spec)
+Status ValidateModelOptions(InferenceEngine engine, const KvModelConfig& modelConfig,
+                            const ModelGeometrySpec& spec)
 {
     if (modelConfig.mtpLayers > spec.numNextnPredictLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.mtp_layers exceeds model num_nextn_predict_layers");
     }
-    if (std::holds_alternative<HybridKdaDsaGeometrySpec>(spec.geometry)) {
-        // vLLM-Ascend glm5next/kda.py reserves one of eight recurrent slots for verification.
-        constexpr std::uint32_t kMaxSpeculativeTokens = 7;
-        const auto tokens = modelConfig.vllm.numSpeculativeTokens;
-        const bool mtpEnabled = modelConfig.mtpLayers > 0;
-        const bool speculativeEnabled = tokens > 0;
-        if (mtpEnabled != speculativeEnabled || tokens > kMaxSpeculativeTokens) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "GLM-5.3-Flash MTP requires model.mtp_layers=1 and "
-                                 "model.vllm.num_speculative_tokens in [1, 7], or both zero");
-        }
-    }
-    if (modelConfig.sglang.draftKvDtype != CacheDtype::UNSPECIFIED && modelConfig.mtpLayers == 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.sglang.draft_kv_dtype requires model.mtp_layers > 0");
-    }
-    return Status::OK();
+    return engine == InferenceEngine::VLLM_ASCEND ? ValidateVllmOptions(modelConfig, spec)
+                                                  : ValidateSglangOptions(modelConfig, spec);
 }
 
 }  // namespace
+
+std::uint32_t HybridKdaDsaGeometrySpec::VllmBlockAlignment() const
+{ return std::lcm(kVllmKernelBlockSize, indexKpool * 16U); }
 
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
                         const ModelGeometrySpec*& outSpec)
@@ -254,7 +397,7 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
     if (!status.ok()) { return status; }
     status = ValidatePipeline(modelConfig, *spec);
     if (!status.ok()) { return status; }
-    status = ValidateModelOptions(modelConfig, *spec);
+    status = ValidateModelOptions(engine, modelConfig, *spec);
     if (!status.ok()) { return status; }
 
     outSpec = spec;

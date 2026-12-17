@@ -24,7 +24,6 @@
 #include "model_layout.h"
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -33,9 +32,7 @@
 namespace kv {
 namespace {
 
-constexpr std::uint32_t kVllmKernelBlockSize = 128;
 constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
-constexpr std::uint32_t kSglangCudaDsaPageSize = 64;
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint32_t alignment)
@@ -79,8 +76,8 @@ void AppendTransferSlices(std::uint64_t bytes, std::uint64_t limit,
 }
 
 // BF16/FP16 store NoPE and RoPE separately. Quantized formats use one fused tensor.
-Status ComputeVllmDsaMainKvBytesPerToken(const DsaGeometrySpec& geom, CacheDtype dtype,
-                                         std::vector<std::uint64_t>& sliceBytesPerToken)
+void ComputeVllmDsaMainKvBytesPerToken(const DsaGeometrySpec& geom, CacheDtype dtype,
+                                       std::vector<std::uint64_t>& sliceBytesPerToken)
 {
     if (dtype == CacheDtype::C8 || dtype == CacheDtype::INT8 || dtype == CacheDtype::FP8) {
         const std::uint64_t scaleGroups = geom.kvLoraRank / 128;
@@ -88,107 +85,48 @@ Status ComputeVllmDsaMainKvBytesPerToken(const DsaGeometrySpec& geom, CacheDtype
         sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank) +
                               static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL +
                               scaleGroups * 4ULL};
-        return Status::OK();
+        return;
     }
     if (dtype == CacheDtype::TURBOQUANT_4BIT_NC) {
         // Single fused tensor (attention/utils.py::get_tq_fused_slot_bytes):
         // kv_lora_rank / 2 + qk_rope_head_dim * 2 + 2 = 386 B/token for 512/64.
         sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank / 2U) +
                               static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL + 2ULL};
-        return Status::OK();
+        return;
     }
-    if (dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16) {
-        sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank) * 2ULL,
-                              static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL};
-        return Status::OK();
-    }
-    return Status::Error(StatusCode::UNSUPPORTED,
-                         "unsupported vllm_ascend DSA model.kv_cache_dtype (expected bf16, fp16, "
-                         "int8, c8, fp8 or turboquant_4bit_nc)");
+    sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank) * 2ULL,
+                          static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL};
 }
 
-Status ComputeVllmDsaIndexerBytesPerToken(const DsaGeometrySpec& geom, CacheDtype main,
-                                          CacheDtype indexerKvDtype, std::uint64_t& outKBytes,
-                                          std::uint64_t& outScaleBytes)
+void ComputeVllmDsaIndexerBytesPerToken(const DsaGeometrySpec& geom, CacheDtype dtype,
+                                        std::uint64_t& outKBytes, std::uint64_t& outScaleBytes)
 {
-    // vLLM-Ascend chooses indexer quantization independently of the main KV format.
-    if (indexerKvDtype == CacheDtype::UNSPECIFIED && main != CacheDtype::BF16 &&
-        main != CacheDtype::FP16) {
-        return Status::Error(
-            StatusCode::INVALID_ARGUMENT,
-            "Set model.indexer_kv_dtype to the effective indexer dtype for quantized GLM KV");
-    }
-    const auto dtype = indexerKvDtype == CacheDtype::UNSPECIFIED ? main : indexerKvDtype;
-    if (dtype == CacheDtype::INT8) {
-        outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim);  // INT8 (1 B)
-        outScaleBytes = 2ULL;                                       // FP16 scale (2 B)
-        return Status::OK();
-    }
-    if (dtype == CacheDtype::FP8) {
-        // A5 LI C8 (worker/v2/attn_utils.py): float8_e4m3fn K (1 B) + float32 scale (4 B).
-        outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim);
-        outScaleBytes = 4ULL;
-        return Status::OK();
-    }
-    if (dtype == CacheDtype::MXFP4) {
-        // LI C4: packed 4-bit K (index_head_dim / 2) + UE8M0 scale (index_head_dim / 32).
-        outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim / 2U);
-        outScaleBytes = static_cast<std::uint64_t>(geom.indexHeadDim / 32U);
-        return Status::OK();
-    }
-    if (dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16) {
+    if (dtype == CacheDtype::INT8 || dtype == CacheDtype::FP8) {
+        outKBytes = geom.indexHeadDim;
+        // INT8 uses an FP16 scale and FP8 uses an FP32 scale.
+        outScaleBytes = dtype == CacheDtype::INT8 ? 2ULL : 4ULL;
+    } else if (dtype == CacheDtype::MXFP4) {
+        outKBytes = geom.indexHeadDim / 2U;
+        outScaleBytes = geom.indexHeadDim / 32U;
+    } else {
+        // An unspecified indexer inherits the 16-bit main cache format.
         outKBytes = static_cast<std::uint64_t>(geom.indexHeadDim) * 2ULL;
-        outScaleBytes = 0ULL;
-        return Status::OK();
+        outScaleBytes = 0;
     }
-    return Status::Error(StatusCode::UNSUPPORTED,
-                         "unsupported vllm_ascend DSA model.indexer_kv_dtype (expected bf16, fp16, "
-                         "int8, fp8 or mxfp4/c4)");
 }
 
-Status ComputeSglangDsaMainKvBytesPerToken(const DsaGeometrySpec& geom, CacheDtype dtype,
-                                           SglangAttentionBackend backend, std::uint64_t& outBytes)
+std::uint64_t ComputeSglangDsaMainKvBytesPerToken(const DsaGeometrySpec& geom, CacheDtype dtype,
+                                                  SglangAttentionBackend backend)
 {
-    // The tag's calculate_mla_kv_cache_dim uses raw FP8 for TRTLLM and when
-    // both CUDA consumers use TileLang. The other supported CUDA paths use
-    // the scaled cache. "flashmla" is the existing KVClient layout alias.
-    const bool rawFp8 =
-        backend == SglangAttentionBackend::TRTLLM || backend == SglangAttentionBackend::TILELANG;
-    if (dtype == CacheDtype::FP8_E4M3 || dtype == CacheDtype::FP8) {
-        if (rawFp8) {
-            outBytes = static_cast<std::uint64_t>(geom.kvLoraRank) + geom.qkRopeHeadDim;
-            return Status::OK();
-        }
-        const std::uint64_t scaleGroups = geom.kvLoraRank / 128;
-        outBytes = static_cast<std::uint64_t>(geom.kvLoraRank) +
-                   static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL;
-        return Status::OK();
-    }
+    const auto rank = static_cast<std::uint64_t>(geom.kvLoraRank);
     if (dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16) {
-        outBytes = (static_cast<std::uint64_t>(geom.kvLoraRank) + geom.qkRopeHeadDim) * 2ULL;
-        return Status::OK();
+        return (rank + geom.qkRopeHeadDim) * 2ULL;
     }
-    return Status::Error(
-        StatusCode::UNSUPPORTED,
-        "unsupported sglang DSA main or draft cache dtype (expected bf16, fp16, fp8 or fp8_e4m3)");
-}
-
-Status ComputeSglangDsaIndexerBytesPerToken(const DsaGeometrySpec& geom, CacheDtype indexerKvDtype,
-                                            std::uint64_t& outBytes)
-{
-    const auto dtype =
-        indexerKvDtype == CacheDtype::UNSPECIFIED ? CacheDtype::FP8_E4M3 : indexerKvDtype;
-    if (dtype == CacheDtype::FP8_E4M3 || dtype == CacheDtype::FP8) {
-        // sglang v0.5.23 index_key_cache.py::IndexKeyCache._buffer_shape:
-        // FP8 E4M3 K (1 B) + FP32 scale per 128 dims (4 B) -> 132 B/token for dim=128.
-        const std::uint64_t scaleGroups = geom.indexHeadDim / 128;
-        outBytes = static_cast<std::uint64_t>(geom.indexHeadDim) + scaleGroups * 4ULL;
-        return Status::OK();
+    // TRTLLM and TileLang use raw FP8. Other backends store BF16 RoPE and FP32 scales.
+    if (backend == SglangAttentionBackend::TRTLLM || backend == SglangAttentionBackend::TILELANG) {
+        return rank + geom.qkRopeHeadDim;
     }
-    return Status::Error(StatusCode::UNSUPPORTED,
-                         "unsupported sglang DSA model.indexer_kv_dtype"
-                         " (sglang v0.5.23 IndexKeyCache only supports fp8_e4m3/fp8, "
-                         "132 B/token)");
+    return rank + geom.qkRopeHeadDim * 2ULL + (rank / 128U) * 4ULL;
 }
 
 std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHiddenLayers,
@@ -205,32 +143,14 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHi
     return active;
 }
 
-Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
-                     const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
+void ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
+                   const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
-    const bool isA5 = cfg.vllm.deviceType == AscendDeviceType::A5;
-    if (cfg.blockSize % kVllmKernelBlockSize != 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "vllm_ascend DSA requires model.block_size as positive multiple of "
-                             "128");
-    }
-    if (cfg.kvCacheDtype == CacheDtype::TURBOQUANT_4BIT_NC && isA5) {
-        return Status::Error(StatusCode::UNSUPPORTED,
-                             "turboquant_4bit_nc requires Ascend A2 or A3");
-    }
-    if ((cfg.kvCacheDtype == CacheDtype::FP8 || cfg.indexerKvDtype == CacheDtype::FP8) && !isA5) {
-        return Status::Error(StatusCode::UNSUPPORTED,
-                             "vLLM-Ascend FP8 attention requires model.vllm.device_type=a5");
-    }
     std::vector<std::uint64_t> mainKvBytesPerToken;
-    auto status = ComputeVllmDsaMainKvBytesPerToken(geom, cfg.kvCacheDtype, mainKvBytesPerToken);
-    if (!status.ok()) { return status; }
-
+    ComputeVllmDsaMainKvBytesPerToken(geom, cfg.kvCacheDtype, mainKvBytesPerToken);
     std::uint64_t idxKPerTok = 0;
     std::uint64_t idxScalePerTok = 0;
-    status = ComputeVllmDsaIndexerBytesPerToken(geom, cfg.kvCacheDtype, cfg.indexerKvDtype,
-                                                idxKPerTok, idxScalePerTok);
-    if (!status.ok()) { return status; }
+    ComputeVllmDsaIndexerBytesPerToken(geom, cfg.indexerKvDtype, idxKPerTok, idxScalePerTok);
 
     const auto ranges = SplitLayersByPp(spec.numHiddenLayers, cfg.ppLayerCounts);
 
@@ -281,34 +201,19 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
         }
         outPlans.emplace_back(std::move(plan));
     }
-    return Status::OK();
 }
 
-Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
-                       const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
+void ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
+                     const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
-    // sglang v0.5.23 memory_pool.py:5371 enforces 64-token physical pages for CUDA DSA
-    // (index_kpool=1, no DCP).
-    if (cfg.blockSize != kSglangCudaDsaPageSize) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "sglang CUDA DSA direct_linker requires model.block_size=64");
-    }
-
-    std::uint64_t mainPerTok = 0;
-    auto status = ComputeSglangDsaMainKvBytesPerToken(geom, cfg.kvCacheDtype,
-                                                      cfg.sglang.attentionBackend, mainPerTok);
-    if (!status.ok()) { return status; }
-
-    std::uint64_t draftMainPerTok = mainPerTok;
-    if (cfg.sglang.draftKvDtype != CacheDtype::UNSPECIFIED) {
-        status = ComputeSglangDsaMainKvBytesPerToken(geom, cfg.sglang.draftKvDtype,
-                                                     cfg.sglang.attentionBackend, draftMainPerTok);
-        if (!status.ok()) { return status; }
-    }
-
-    std::uint64_t idxPerTok = 0;
-    status = ComputeSglangDsaIndexerBytesPerToken(geom, cfg.indexerKvDtype, idxPerTok);
-    if (!status.ok()) { return status; }
+    const auto backend = cfg.sglang.attentionBackend;
+    const auto mainPerTok = ComputeSglangDsaMainKvBytesPerToken(geom, cfg.kvCacheDtype, backend);
+    const auto draft = cfg.sglang.draftKvDtype;
+    const auto draftMainPerTok = draft == CacheDtype::UNSPECIFIED
+                                     ? mainPerTok
+                                     : ComputeSglangDsaMainKvBytesPerToken(geom, draft, backend);
+    // IndexKeyCache stores one FP32 scale per 128 FP8 values.
+    const auto idxPerTok = geom.indexHeadDim + (geom.indexHeadDim / 128U) * 4ULL;
 
     const auto ranges = SplitLayersByPp(spec.numHiddenLayers, cfg.ppLayerCounts);
 
@@ -335,7 +240,6 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
         idxPlan.sliceLengths.assign(stageLayers + stageDraftLayers, idxSliceBytes);
         outPlans.emplace_back(std::move(idxPlan));
     }
-    return Status::OK();
 }
 
 Status ExpandVllmLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
@@ -345,7 +249,8 @@ Status ExpandVllmLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
     if (!dsa) {
         return Status::Error(StatusCode::UNSUPPORTED, "Unsupported layout for model " + cfg.name);
     }
-    return ExpandVllmDsa(spec, *dsa, cfg, plans);
+    ExpandVllmDsa(spec, *dsa, cfg, plans);
+    return Status::OK();
 }
 
 Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
@@ -355,8 +260,7 @@ Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cf
     if (!dsa) {
         return Status::Error(StatusCode::UNSUPPORTED, "Unsupported layout for model " + cfg.name);
     }
-    auto status = ExpandSglangDsa(spec, *dsa, cfg, plans);
-    if (!status.ok()) { return status; }
+    ExpandSglangDsa(spec, *dsa, cfg, plans);
     // One warmup object in the base namespace is shared across PP ranks.
     plans.push_back({cfg.baseKvns, {kSglangWarmupObjectBytes}});
     return Status::OK();

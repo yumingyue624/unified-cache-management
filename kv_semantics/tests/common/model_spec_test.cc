@@ -36,6 +36,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     cfg.kvCacheDtype = CacheDtype::BF16;
     const ModelGeometrySpec* spec = nullptr;
 
+    cfg.blockSize = 128;
     cfg.name = "GLM-5.2";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
@@ -49,11 +50,13 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_EQ(spec->vllm.indexerLayerIndices[3], 6U);
     EXPECT_EQ(spec->vllm.indexerLayerIndices[20], 74U);
 
+    cfg.blockSize = 64;
     cfg.name = "glm-5.3";
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
     EXPECT_TRUE(spec->sglang.supportsDirectLinker);
 
+    cfg.blockSize = 8192;
     cfg.name = "glm-5.3-flash";
     cfg.useLayerwise = false;
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
@@ -71,6 +74,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     EXPECT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     cfg.mtpLayers = 0;
     cfg.vllm.numSpeculativeTokens = 0;
+    cfg.blockSize = 256;
     cfg.name = "deepseek-v4.1-flash";
     cfg.kvCacheDtype = CacheDtype::UNSPECIFIED;
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
@@ -95,6 +99,93 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
               StatusCode::UNSUPPORTED);
 }
 
+TEST(ModelSpecTest, RejectsInvalidDsaOptionsBeforeLayout)
+{
+    const ModelGeometrySpec* spec = nullptr;
+    KvModelConfig cfg;
+    cfg.name = "glm-5.2";
+    cfg.baseKvns = "tenant-a";
+    cfg.blockSize = 64;
+    cfg.kvCacheDtype = CacheDtype::BF16;
+    const auto vllm = InferenceEngine::VLLM_ASCEND;
+    const auto sglang = InferenceEngine::SGLANG;
+    ASSERT_TRUE(ResolveModelSpec(sglang, cfg, spec).ok());
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(spec, nullptr);
+    cfg.blockSize = 128;
+    EXPECT_EQ(ResolveModelSpec(sglang, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.kvCacheDtype = CacheDtype::TURBOQUANT_4BIT_NC;
+    cfg.indexerKvDtype = CacheDtype::INT8;
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::UNSUPPORTED);
+    cfg.vllm.deviceType = AscendDeviceType::A3;
+    EXPECT_TRUE(ResolveModelSpec(vllm, cfg, spec).ok());
+    cfg.kvCacheDtype = CacheDtype::FP8;
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::UNSUPPORTED);
+    cfg.kvCacheDtype = CacheDtype::INT8;
+    cfg.indexerKvDtype = CacheDtype::FP8;
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::UNSUPPORTED);
+    cfg.indexerKvDtype = CacheDtype::UNSPECIFIED;
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.blockSize = 64;
+    EXPECT_EQ(ResolveModelSpec(sglang, cfg, spec).code, StatusCode::UNSUPPORTED);
+    cfg.kvCacheDtype = CacheDtype::BF16;
+    cfg.mtpLayers = 1;
+    cfg.sglang.draftKvDtype = CacheDtype::INT8;
+    EXPECT_EQ(ResolveModelSpec(sglang, cfg, spec).code, StatusCode::UNSUPPORTED);
+}
+
+TEST(ModelSpecTest, RejectsInvalidHybridOptionsBeforeLayout)
+{
+    const ModelGeometrySpec* spec = nullptr;
+    KvModelConfig cfg;
+    cfg.name = "glm-5.3-flash";
+    cfg.baseKvns = "tenant-a";
+    cfg.blockSize = 8320;
+    cfg.kvCacheDtype = CacheDtype::FP8;
+    const auto engine = InferenceEngine::VLLM_ASCEND;
+    ASSERT_TRUE(ResolveModelSpec(engine, cfg, spec).ok());
+    cfg.vllm.deviceType = AscendDeviceType::A2;
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::UNSUPPORTED);
+    cfg.kvCacheDtype = CacheDtype::INT8;
+    cfg.tpSize = 3;
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.tpSize = 1;
+    cfg.indexerKvDtype = CacheDtype::FP8;
+    const auto status = ResolveModelSpec(engine, cfg, spec);
+    EXPECT_EQ(status.code, StatusCode::UNSUPPORTED);
+    EXPECT_NE(status.message.find("model.indexer_kv_dtype"), std::string::npos);
+    cfg.indexerKvDtype = CacheDtype::BF16;
+    cfg.blockSize = 8321;
+    EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(ModelSpecTest, RejectsInvalidDeepSeekOptionsBeforeLayout)
+{
+    const ModelGeometrySpec* spec = nullptr;
+    KvModelConfig cfg;
+    cfg.name = "deepseek-v4.1-flash";
+    cfg.baseKvns = "tenant-a";
+    cfg.blockSize = 130;
+    const auto vllm = InferenceEngine::VLLM_ASCEND;
+    const auto sglang = InferenceEngine::SGLANG;
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.vllm.deviceType = AscendDeviceType::A2;
+    EXPECT_TRUE(ResolveModelSpec(vllm, cfg, spec).ok());
+    cfg.blockSize = 129;
+    EXPECT_EQ(ResolveModelSpec(vllm, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.sglang.kvLayout = SglangKvLayout::V41;
+    cfg.kvCacheDtype = CacheDtype::FP8;
+    cfg.blockSize = 128;
+    EXPECT_EQ(ResolveModelSpec(sglang, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.blockSize = 256;
+    cfg.indexerKvDtype = CacheDtype::FP8;
+    EXPECT_EQ(ResolveModelSpec(sglang, cfg, spec).code, StatusCode::UNSUPPORTED);
+    cfg.indexerKvDtype = CacheDtype::FP4;
+    EXPECT_TRUE(ResolveModelSpec(sglang, cfg, spec).ok());
+    cfg.kvCacheDtype = CacheDtype::BF16;
+    EXPECT_EQ(ResolveModelSpec(sglang, cfg, spec).code, StatusCode::UNSUPPORTED);
+}
+
 TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
 {
     KvModelConfig cfg;
@@ -106,6 +197,7 @@ TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::UNSUPPORTED);
     cfg.name = "glm-5.2";
+    cfg.blockSize = 64;
     cfg.mtpLayers = 2;
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
@@ -266,14 +358,18 @@ TEST(ModelSpecTest, ValidatesPipelineCountsForEveryModel)
     cfg.kvCacheDtype = CacheDtype::BF16;
     const auto engine = InferenceEngine::VLLM_ASCEND;
     cfg.name = "glm-5.2";
+    cfg.blockSize = 128;
     cfg.ppSize = 2;
     cfg.ppLayerCounts = {40, 39};
     EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
     cfg.ppSize = 1;
     cfg.ppLayerCounts = {40};
+    cfg.blockSize = 8192;
     cfg.name = "glm-5.3-flash";
     EXPECT_EQ(ResolveModelSpec(engine, cfg, spec).code, StatusCode::INVALID_ARGUMENT);
+    cfg.blockSize = 256;
     cfg.name = "deepseek-v4.1-flash";
+    cfg.kvCacheDtype = CacheDtype::FP8;
     cfg.sglang.kvLayout = SglangKvLayout::V41;
     EXPECT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).ok());
     cfg.ppLayerCounts = {39};
