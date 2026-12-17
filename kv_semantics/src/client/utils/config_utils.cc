@@ -188,8 +188,7 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 }
             }
         } else if (key == "client.offset_alignment") {
-            if (!TryParseConfigInteger(value, config.offsetAlignmentBytes) ||
-                config.offsetAlignmentBytes < 0) {
+            if (!TryParseConfigInteger(value, config.offsetAlignmentBytes)) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid client.offset_alignment: " + value);
             }

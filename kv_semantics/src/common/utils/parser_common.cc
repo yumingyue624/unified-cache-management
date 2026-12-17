@@ -164,11 +164,6 @@ bool TryParseConfigInteger(const std::string& text, std::uint32_t& value)
     return TryParseDecimalInteger(text, value);
 }
 
-bool TryParseConfigInteger(const std::string& text, int& value)
-{
-    return TryParseDecimalInteger(text, value);
-}
-
 bool TryParseConfigBool(const std::string& text, bool& value)
 {
     const auto lower = ToLower(text);

@@ -127,15 +127,6 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    valueSizesByGnsid_.clear();
-    for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
-        auto [it, inserted] = valueSizesByGnsid_.emplace(HashNamespace(namespaceName), bytes);
-        if (!inserted && it->second != bytes) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "namespace hash collision with conflicting sizes: " + namespaceName);
-        }
-    }
     auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     config_ = config;

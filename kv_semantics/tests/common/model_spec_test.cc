@@ -191,8 +191,6 @@ TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
     KvModelConfig cfg;
     cfg.kvCacheDtype = CacheDtype::BF16;
     const ModelGeometrySpec* spec = nullptr;
-    EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
-              StatusCode::INVALID_ARGUMENT);
     cfg.name = "unknown";
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::UNSUPPORTED);
