@@ -712,7 +712,7 @@ TEST(KvOffsetMapTest, InitializesMapsFromFinalAttributesRegardlessOfFieldOrder)
     EXPECT_FALSE(maps.empty());
 }
 
-TEST(KvOffsetMapTest, ValidatesWarmupAndKeepsAdditionalNamespaces)
+TEST(KvOffsetMapTest, ValidatesWarmupNamespaceSize)
 {
     const std::string path = "kv-offset-map-warmup.conf";
     KvClientConfig cfg;
@@ -730,10 +730,8 @@ TEST(KvOffsetMapTest, ValidatesWarmupAndKeepsAdditionalNamespaces)
               StatusCode::INVALID_ARGUMENT);
 
     manualSizes.at(HashNamespace("tenant-a")) = 4096;
-    manualSizes.emplace(HashNamespace("extra-ns"), 16384);
     ASSERT_TRUE(InitModelOffsetMaps(cfg, manualSizes, maps).ok());
     EXPECT_EQ(manualSizes.at(HashNamespace("tenant-a")), 4096U);
-    EXPECT_EQ(manualSizes.at(HashNamespace("extra-ns")), 16384U);
     EXPECT_EQ(manualSizes.at(HashNamespace("tenant-a_k_pp0")), 3274752U);
     EXPECT_EQ(manualSizes.at(HashNamespace("tenant-a_indexer_pp0")), 678656U);
 
@@ -775,9 +773,7 @@ TEST(KvOffsetMapTest, HotPathValidatesWarmupAndOutOfOrderModelSlices)
 
     const auto main = HashNamespace("tenant-a_k_pp0");
     const auto indexer = HashNamespace("tenant-a_indexer_pp0");
-    const auto manual = HashNamespace("manual");
-    valueSizes.emplace(manual, 0x1000000U);
-    OffsetMapAligner aligner{offsetMaps, valueSizes};
+    OffsetMapAligner aligner{offsetMaps};
     std::uint32_t offset = 650496U;
     ASSERT_TRUE(aligner.AlignEntry(indexer, offset, 8448U).ok());
     EXPECT_EQ(offset, 670208U);
@@ -798,8 +794,6 @@ TEST(KvOffsetMapTest, HotPathValidatesWarmupAndOutOfOrderModelSlices)
         EXPECT_EQ(aligner.AlignEntry(warmupGnsid, offset, length).code,
                   StatusCode::INVALID_ARGUMENT);
     }
-    EXPECT_TRUE(aligner.AlignEntry(manual, offset, 2048U).ok());
-    EXPECT_EQ(aligner.AlignEntry(manual, offset, 0x1000000U).code, StatusCode::INVALID_ARGUMENT);
     EXPECT_EQ(aligner.AlignEntry(HashNamespace("unknown-ns"), offset, 512U).code,
               StatusCode::INVALID_ARGUMENT);
 }
@@ -837,10 +831,10 @@ TEST(KvOffsetMapTest, InitWithoutModelKeepsManualNamespaceSizes)
 
 TEST(KvOffsetMapTest, FirstLookupAcceptsBothGnsidExtremes)
 {
-    const std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
     for (const auto gnsid : {std::uint32_t{0}, std::numeric_limits<std::uint32_t>::max()}) {
-        const std::unordered_map<std::uint32_t, std::size_t> sizes{{gnsid, 512}};
-        OffsetMapAligner aligner{maps, sizes};
+        std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+        maps[gnsid].offsetMap.emplace(0, OffsetMapEntry{0, 512});
+        OffsetMapAligner aligner{maps};
         std::uint32_t offset = 0;
         EXPECT_TRUE(aligner.AlignEntry(gnsid, offset, 512).ok()) << gnsid;
     }
@@ -853,8 +847,7 @@ TEST(KvOffsetMapTest, IdentityLayoutStillValidatesSliceBoundaries)
         ComputeKvOffsetMaps(InferenceEngine::SGLANG, MakeGlm52SglangConfig(), 0, maps)
             .ok());
     const auto gnsid = HashNamespace("tenant-a_indexer_pp0");
-    const std::unordered_map<std::uint32_t, std::size_t> sizes;
-    OffsetMapAligner aligner{maps, sizes};
+    OffsetMapAligner aligner{maps};
     std::uint32_t offset = 8448U;
     EXPECT_TRUE(aligner.AlignEntry(gnsid, offset, 8448U).ok());
     EXPECT_EQ(offset, 8448U);

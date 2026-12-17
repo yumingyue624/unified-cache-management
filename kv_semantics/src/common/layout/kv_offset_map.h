@@ -59,10 +59,8 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
 // Caches the last namespace lookup for consecutive entries in the same batch.
 struct OffsetMapAligner {
     const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps;
-    const std::unordered_map<std::uint32_t, std::size_t>& valueSizes;
     std::int64_t lastGnsid{-1};
     const NamespaceOffsetMap* activeMap{nullptr};
-    std::size_t passthroughLimit{0};
 
     Status AlignEntry(std::uint32_t gnsid, std::uint32_t& offset, std::uint64_t length);
 };
