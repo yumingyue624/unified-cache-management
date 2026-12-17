@@ -34,6 +34,7 @@
 #include <vector>
 #include "key_resolver.h"
 #include "kv_client.h"
+#include "kv_offset_map.h"
 #include "kv_types.h"
 #include "spsc_ring_queue.h"
 #include "task/task_manager.h"
@@ -154,6 +155,9 @@ private:
     // Builds the standard not-initialized status.
     static Status NotInitialized();
 
+    // The worker borrows these tables through taskManager_ until shutdown.
+    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid_;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps_;
     // Tracks aggregate client tasks returned through public TaskId values.
     ClientTaskManager taskManager_;
     // Serializes producers and protects the shutdown acceptance boundary.
@@ -179,7 +183,6 @@ private:
     bool refreshInProgress_{false};
     // Last accepted initialization config.
     KvClientConfig config_;
-    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid_;
     // Source for dynamic global views; may be backed by viewServiceAddrs.
     std::shared_ptr<ViewServer> viewServer_;
     // Transport configs indexed by ASU id for snapshot construction.

@@ -81,4 +81,75 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
     return BuildOffsetMaps(plans, offsetAlignmentBytes, offsetMapsByGnsid);
 }
 
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps)
+{
+    outOffsetMaps.clear();
+    // Programmatic clients can bypass LoadFromFile, including in non-model mode.
+    if (config.offsetAlignmentBytes < 0) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "client.offset_alignment cannot be negative");
+    }
+    KvModelConfig model;
+    auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
+    if (!status.ok()) { return status; }
+    if (!model.Enabled()) { return Status::OK(); }
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model,
+                                 static_cast<std::uint32_t>(config.offsetAlignmentBytes),
+                                 outOffsetMaps);
+    if (!status.ok()) { return status; }
+    for (const auto& [gnsid, nsMap] : outOffsetMaps) {
+        const auto [it, inserted] = valueSizesByGnsid.emplace(gnsid, nsMap.valueSizeBytes);
+        if (!inserted && it->second != nsMap.valueSizeBytes) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "conflicting namespace_value_sizes for '" + nsMap.namespaceName +
+                                     "': configured=" + std::to_string(it->second) +
+                                     " expected=" + std::to_string(nsMap.valueSizeBytes));
+        }
+    }
+    return Status::OK();
+}
+
+Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
+                                    std::uint64_t length)
+{
+    if (!hasCachedGnsid || gnsid != lastGnsid) {
+        lastGnsid = gnsid;
+        hasCachedGnsid = true;
+        activeMap = nullptr;
+        passthroughLimit = 0;
+        if (const auto nsIt = offsetMaps.find(lastGnsid); nsIt != offsetMaps.end()) {
+            activeMap = &nsIt->second;
+        } else if (const auto size = valueSizes.find(lastGnsid); size != valueSizes.end()) {
+            // Manually configured namespaces may have no slice plan.
+            passthroughLimit = size->second;
+        }
+    }
+
+    if (activeMap == nullptr) {
+        if (passthroughLimit > 0 && offset == 0 && length > 0 &&
+            length <= kMaxProtocolSliceLength && length <= passthroughLimit) {
+            return Status::OK();
+        }
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "offset map not configured for gnsid=" + std::to_string(lastGnsid));
+    }
+
+    const auto offIt = activeMap->offsetMap.find(offset);
+    if (offIt == activeMap->offsetMap.end()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "raw offset not found in offset map: offset=" +
+                                 std::to_string(offset) + " gnsid=" + std::to_string(lastGnsid));
+    }
+    if (length != offIt->second.expectedLength) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "slice length mismatch with offset map: length=" + std::to_string(length) +
+                " expected=" + std::to_string(offIt->second.expectedLength));
+    }
+    if (!activeMap->isIdentity) { offset = offIt->second.asuOffset; }
+    return Status::OK();
+}
+
 }  // namespace kv

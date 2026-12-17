@@ -26,6 +26,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <unordered_map>
+#include <vector>
+#include "kv_offset_map.h"
 #include "task_context.h"
 #include "task_manager_base.h"
 
@@ -39,6 +42,11 @@ public:
     Status Wait(TaskId taskId, std::uint64_t waitTimeoutMs, TaskResult& result);
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
+    // Both tables must outlive the worker and remain stable until ResetOffsets().
+    void ConfigureOffsets(const KvClientConfig& config,
+                          const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
+                          const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
+    void ResetOffsets();
 
     static void CompleteWithError(const ClientTaskPtr& task, const Status& status);
     static void CompleteTransportTask(const ClientTaskPtr& task, std::size_t transportTaskIndex,
@@ -49,8 +57,56 @@ public:
     static void Finalize(const ClientTaskPtr& task);
 
 private:
+    struct CursorKey {
+        std::uint32_t gnsid;
+        BinaryKey keyBytes;
+
+        bool operator==(const CursorKey& other) const
+        {
+            return gnsid == other.gnsid && keyBytes == other.keyBytes;
+        }
+    };
+
+    struct CursorKeyHash {
+        std::size_t operator()(const CursorKey& key) const;
+    };
+
+    struct OffsetCursor {
+        std::uint64_t rawEnd{0};
+        std::uint64_t asuEnd{0};
+    };
+
+    struct MappedSlice {
+        std::uint32_t rawOffset;
+        std::uint32_t length;
+        std::uint32_t asuOffset;
+    };
+
+    struct CursorUpdate {
+        OffsetCursor offset;
+        std::vector<MappedSlice> slices;
+        bool complete{false};
+    };
+
+    using CursorMap = std::unordered_map<CursorKey, OffsetCursor, CursorKeyHash>;
+    using CursorUpdates = std::unordered_map<CursorKey, CursorUpdate, CursorKeyHash>;
+
+    Status AlignOffsets(ClientTask& task, CursorMap& cursors, CursorUpdates& updates, bool load);
+    Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
+    Status AlignFixedOffsets(std::vector<ResolvedKVBuffer>& entries) const;
+    Status AlignOrderedSlice(ResolvedKVBuffer& entry, std::size_t objectSize, CursorUpdate& update,
+                             bool load) const;
+
+    int offsetAlignmentBytes_{kAlignmentBytes};
+    InferenceEngine engine_{InferenceEngine::GENERIC};
+    const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps_{nullptr};
+    // These maps are only touched by the client worker after initialization.
+    CursorMap readCursors_;
+    CursorMap writeCursors_;
+
     static Status BuildTransportTasks(const ClientTaskPtr& task);
-    static Status DispatchTask(const ClientTaskPtr& task);
+    static Status DispatchTask(const ClientTaskPtr& task, std::size_t& dispatched);
     static Status BuildResult(const ClientTaskPtr& task, TaskResult& result);
     static Status WaitContext(const ClientTaskPtr& task, std::uint64_t waitTimeoutMs,
                               TaskResult& result);

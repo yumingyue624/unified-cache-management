@@ -31,6 +31,7 @@
 #include <utility>
 #include "device.h"
 #include "kv_metrics/metrics.h"
+#include "kv_offset_map.h"
 #include "kv_types.h"
 #include "logger.h"
 #include "parser_common.h"
@@ -135,6 +136,9 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                 "namespace hash collision with conflicting sizes: " + namespaceName);
         }
     }
+    auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_);
+    if (!layoutStatus.ok()) { return layoutStatus; }
+    taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, offsetMaps_);
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
@@ -202,6 +206,7 @@ Status KvClientImpl::Shutdown()
     workerCv_.notify_one();
     JoinBackgroundRefresh();
     if (worker_.joinable()) { worker_.join(); }
+    taskManager_.ResetOffsets();
 
     std::shared_ptr<ViewSnapshot> snapshot;
     std::vector<std::shared_ptr<AsuTransport>> retiredTransports;
@@ -212,6 +217,7 @@ Status KvClientImpl::Shutdown()
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
+        offsetMaps_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }

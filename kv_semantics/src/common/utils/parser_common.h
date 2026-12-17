@@ -43,6 +43,7 @@ std::uint16_t ParseConfigUint16(const std::string& value, std::uint16_t fallback
 // Strict parsers leave the output unchanged on failure.
 bool TryParseConfigInteger(const std::string& text, std::uint64_t& value);
 bool TryParseConfigInteger(const std::string& text, std::uint32_t& value);
+bool TryParseConfigInteger(const std::string& text, int& value);
 bool TryParseConfigBool(const std::string& text, bool& value);
 
 Protocol ParseConfigProtocol(std::string value);
