@@ -103,7 +103,17 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
 
     // vLLM-Ascend exclusive model.vllm.* keys.
     if (key == "model.vllm.device_type") {
-        modelConfig.vllm.deviceType = val;
+        const auto device = ToLower(val);
+        if (device == "a2") {
+            modelConfig.vllm.deviceType = AscendDeviceType::A2;
+        } else if (device == "a3") {
+            modelConfig.vllm.deviceType = AscendDeviceType::A3;
+        } else if (device == "a5") {
+            modelConfig.vllm.deviceType = AscendDeviceType::A5;
+        } else {
+            return Status::Error(StatusCode::UNSUPPORTED,
+                                 "unsupported model.vllm.device_type: " + val);
+        }
         return Status::OK();
     }
     if (key == "model.vllm.num_speculative_tokens") {
@@ -170,9 +180,20 @@ Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::stri
         auto status = ParseModelConfigField(key, value, model);
         if (!status.ok()) { return status; }
     }
-    if (hasModelFields && !model.Enabled()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "model.name is required when model.* configuration keys are set");
+    if (hasModelFields) {
+        if (!model.Enabled()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "model.name is required when model.* configuration keys are set");
+        }
+        if (model.baseKvns.empty()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
+        }
+        if (model.blockSize == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "model.block_size must be positive");
+        }
+        if (model.tpSize == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "model.tp_size must be positive");
+        }
     }
     modelConfig = std::move(model);
     return Status::OK();

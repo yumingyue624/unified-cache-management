@@ -244,8 +244,9 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHi
 // -----------------------------------------------------------------------------
 
 Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
-                     const KvModelConfig& cfg, bool isA5, std::vector<NamespaceSlicePlan>& outPlans)
+                     const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
+    const bool isA5 = cfg.vllm.deviceType == AscendDeviceType::A5;
     if (cfg.blockSize % kVllmKernelBlockSize != 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "vllm_ascend DSA requires model.block_size as positive multiple of "
@@ -377,6 +378,30 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
     return Status::OK();
 }
 
+Status ExpandVllmLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                        std::vector<NamespaceSlicePlan>& plans)
+{
+    const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry);
+    if (!dsa) {
+        return Status::Error(StatusCode::UNSUPPORTED, "Unsupported layout for model " + cfg.name);
+    }
+    return ExpandVllmDsa(spec, *dsa, cfg, plans);
+}
+
+Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                          std::vector<NamespaceSlicePlan>& plans)
+{
+    const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry);
+    if (!dsa) {
+        return Status::Error(StatusCode::UNSUPPORTED, "Unsupported layout for model " + cfg.name);
+    }
+    auto status = ExpandSglangDsa(spec, *dsa, cfg, plans);
+    if (!status.ok()) { return status; }
+    // One warmup object in the base namespace is shared across PP ranks.
+    plans.push_back({cfg.baseKvns, {kSglangWarmupObjectBytes}});
+    return Status::OK();
+}
+
 }  // namespace
 
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
@@ -386,35 +411,8 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
     const ModelGeometrySpec* spec = nullptr;
     auto status = ResolveModelSpec(engine, modelConfig, spec);
     if (!status.ok()) { return status; }
-    if (modelConfig.baseKvns.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
-    }
-    if (modelConfig.blockSize == 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.block_size must be positive");
-    }
-    const auto device = ToLower(modelConfig.vllm.deviceType);
-    const bool isA5 = device == "a5";
-    if (engine == InferenceEngine::VLLM_ASCEND && device != "a2" && device != "a3" && !isA5) {
-        return Status::Error(StatusCode::UNSUPPORTED,
-                             "unsupported model.vllm.device_type: " + device);
-    }
-    if (modelConfig.kvCacheDtype.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
-    }
-
-    const auto* dsa = std::get_if<DsaGeometrySpec>(&spec->geometry);
-    if (dsa == nullptr) {
-        return Status::Error(StatusCode::UNSUPPORTED,
-                             "Unsupported layout for model " + modelConfig.name);
-    }
-    status = (engine == InferenceEngine::VLLM_ASCEND)
-                 ? ExpandVllmDsa(*spec, *dsa, modelConfig, isA5, plans)
-                 : ExpandSglangDsa(*spec, *dsa, modelConfig, plans);
-    // SGLang writes one warmup object in the base namespace, shared across PP ranks.
-    if (status.ok() && engine == InferenceEngine::SGLANG) {
-        plans.push_back({modelConfig.baseKvns, {kSglangWarmupObjectBytes}});
-    }
-    return status;
+    return engine == InferenceEngine::VLLM_ASCEND ? ExpandVllmLayout(*spec, modelConfig, plans)
+                                                  : ExpandSglangLayout(*spec, modelConfig, plans);
 }
 
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignment,
