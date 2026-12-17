@@ -109,14 +109,13 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
 Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
                                     std::uint64_t length)
 {
-    if (!hasCachedGnsid || gnsid != lastGnsid) {
+    if (gnsid != lastGnsid) {
         lastGnsid = gnsid;
-        hasCachedGnsid = true;
         activeMap = nullptr;
         passthroughLimit = 0;
-        if (const auto nsIt = offsetMaps.find(lastGnsid); nsIt != offsetMaps.end()) {
+        if (const auto nsIt = offsetMaps.find(gnsid); nsIt != offsetMaps.end()) {
             activeMap = &nsIt->second;
-        } else if (const auto size = valueSizes.find(lastGnsid); size != valueSizes.end()) {
+        } else if (const auto size = valueSizes.find(gnsid); size != valueSizes.end()) {
             // Manually configured namespaces may have no slice plan.
             passthroughLimit = size->second;
         }
@@ -128,14 +127,14 @@ Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
             return Status::OK();
         }
         return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "offset map not configured for gnsid=" + std::to_string(lastGnsid));
+                             "offset map not configured for gnsid=" + std::to_string(gnsid));
     }
 
     const auto offIt = activeMap->offsetMap.find(offset);
     if (offIt == activeMap->offsetMap.end()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "raw offset not found in offset map: offset=" +
-                                 std::to_string(offset) + " gnsid=" + std::to_string(lastGnsid));
+                                 std::to_string(offset) + " gnsid=" + std::to_string(gnsid));
     }
     if (length != offIt->second.expectedLength) {
         return Status::Error(
