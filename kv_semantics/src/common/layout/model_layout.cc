@@ -71,12 +71,6 @@ std::vector<LayerRange> SplitLayersByPp(std::uint32_t totalLayers,
     return ranges;
 }
 
-struct VllmDsaMainKvLayout {
-    // Per-token byte width of each separate backing tensor per layer.
-    // Packed C8/INT8/TurboQuant use 1 fused slice; BF16/FP16 use 2 separate slices (k_nope, k_pe).
-    std::vector<std::uint64_t> bytesPerTokenSlices;
-};
-
 void AppendTransferSlices(std::uint64_t bytes, std::uint64_t limit,
                           std::vector<std::uint64_t>& outSlices)
 {
@@ -87,31 +81,28 @@ void AppendTransferSlices(std::uint64_t bytes, std::uint64_t limit,
     outSlices.push_back(bytes);
 }
 
-Status ComputeVllmDsaMainKvLayout(const DsaGeometrySpec& geom, CacheDtype dtype,
-                                  VllmDsaMainKvLayout& outLayout)
+// BF16/FP16 store NoPE and RoPE separately. Quantized formats use one fused tensor.
+Status ComputeVllmDsaMainKvBytesPerToken(const DsaGeometrySpec& geom, CacheDtype dtype,
+                                         std::vector<std::uint64_t>& sliceBytesPerToken)
 {
     if (dtype == CacheDtype::C8 || dtype == CacheDtype::INT8 || dtype == CacheDtype::FP8) {
         const std::uint64_t scaleGroups = geom.kvLoraRank / 128;
         // Single fused tensor: NoPE (1 B) + RoPE (BF16, 2 B) + per-128-dim FP32 scale (4 B).
-        outLayout.bytesPerTokenSlices.push_back(
-            static_cast<std::uint64_t>(geom.kvLoraRank) +
-            static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL + scaleGroups * 4ULL);
+        sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank) +
+                              static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL +
+                              scaleGroups * 4ULL};
         return Status::OK();
     }
     if (dtype == CacheDtype::TURBOQUANT_4BIT_NC) {
         // Single fused tensor (attention/utils.py::get_tq_fused_slot_bytes):
         // kv_lora_rank / 2 + qk_rope_head_dim * 2 + 2 = 386 B/token for 512/64.
-        outLayout.bytesPerTokenSlices.push_back(
-            static_cast<std::uint64_t>(geom.kvLoraRank / 2U) +
-            static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL + 2ULL);
+        sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank / 2U) +
+                              static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL + 2ULL};
         return Status::OK();
     }
     if (dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16) {
-        // vLLM-Ascend SFA BF16/FP16 allocates two distinct backing tensors per layer:
-        // k_nope (kv_lora_rank * 2 B/tok) followed by k_pe (qk_rope_head_dim * 2 B/tok).
-        outLayout.bytesPerTokenSlices.push_back(static_cast<std::uint64_t>(geom.kvLoraRank) * 2ULL);
-        outLayout.bytesPerTokenSlices.push_back(static_cast<std::uint64_t>(geom.qkRopeHeadDim) *
-                                                2ULL);
+        sliceBytesPerToken = {static_cast<std::uint64_t>(geom.kvLoraRank) * 2ULL,
+                              static_cast<std::uint64_t>(geom.qkRopeHeadDim) * 2ULL};
         return Status::OK();
     }
     return Status::Error(StatusCode::UNSUPPORTED,
@@ -238,8 +229,8 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
         return Status::Error(StatusCode::UNSUPPORTED,
                              "vLLM-Ascend FP8 attention requires model.vllm.device_type=a5");
     }
-    VllmDsaMainKvLayout mainLayout;
-    auto status = ComputeVllmDsaMainKvLayout(geom, cfg.kvCacheDtype, mainLayout);
+    std::vector<std::uint64_t> mainKvBytesPerToken;
+    auto status = ComputeVllmDsaMainKvBytesPerToken(geom, cfg.kvCacheDtype, mainKvBytesPerToken);
     if (!status.ok()) { return status; }
 
     std::uint64_t idxKPerTok = 0;
@@ -258,8 +249,8 @@ Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
 
     // Ascend SFA allocates each component separately, including for multi-page blocks.
     auto appendLayerSlices = [&](bool hasIndexer, std::vector<std::uint64_t>& outSlices) {
-        for (const auto perTokBytes : mainLayout.bytesPerTokenSlices) {
-            AppendTransferSlices(perTokBytes * cfg.blockSize, maxBytes, outSlices);
+        for (const auto bytesPerToken : mainKvBytesPerToken) {
+            AppendTransferSlices(bytesPerToken * cfg.blockSize, maxBytes, outSlices);
         }
         if (hasIndexer) {
             AppendTransferSlices(idxKSliceBytes, maxBytes, outSlices);
