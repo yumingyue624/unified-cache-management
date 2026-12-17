@@ -138,7 +138,6 @@ Status KvClientImpl::Init(const KvClientConfig& config)
     }
     auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_);
     if (!layoutStatus.ok()) { return layoutStatus; }
-    taskManager_.ConfigureOffsets(valueSizesByGnsid_, offsetMaps_);
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
@@ -206,7 +205,6 @@ Status KvClientImpl::Shutdown()
     workerCv_.notify_one();
     JoinBackgroundRefresh();
     if (worker_.joinable()) { worker_.join(); }
-    taskManager_.ResetOffsets();
 
     std::shared_ptr<ViewSnapshot> snapshot;
     std::vector<std::shared_ptr<AsuTransport>> retiredTransports;
@@ -444,6 +442,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
     ctx->prerequisite = options.prerequisite;
     ctx->viewSnapshot = snapshot;
     ctx->entries.reserve(entries.size());
+    OffsetMapAligner aligner{offsetMaps_, valueSizesByGnsid_};
     for (const auto& entry : entries) {
         ResolvedKVBuffer resolvedKVBuffer;
         auto status = keyResolver_->Resolve(entry.key, options.kvns, resolvedKVBuffer.key);
@@ -453,6 +452,14 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         }
         resolvedKVBuffer.buffer = entry.buffer;
         resolvedKVBuffer.offset = entry.offset;
+        if (!offsetMaps_.empty()) {
+            status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
+                                        resolvedKVBuffer.buffer.region.size);
+            if (!status.ok()) {
+                taskId = kInvalidTaskId;
+                return status;
+            }
+        }
         ctx->entries.push_back(std::move(resolvedKVBuffer));
     }
     {

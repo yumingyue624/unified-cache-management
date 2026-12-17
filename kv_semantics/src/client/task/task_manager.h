@@ -26,9 +26,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <unordered_map>
-#include <vector>
-#include "kv_offset_map.h"
 #include "task_context.h"
 #include "task_manager_base.h"
 
@@ -42,10 +39,6 @@ public:
     Status Wait(TaskId taskId, std::uint64_t waitTimeoutMs, TaskResult& result);
     Status Drain(std::uint64_t waitTimeoutMs);
     Status Process(const ClientTaskPtr& task);
-    // Both tables must outlive the worker and remain stable until ResetOffsets().
-    void ConfigureOffsets(const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
-                          const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
-    void ResetOffsets();
 
     static void CompleteWithError(const ClientTaskPtr& task, const Status& status);
     static void CompleteTransportTask(const ClientTaskPtr& task, std::size_t transportTaskIndex,
@@ -56,10 +49,6 @@ public:
     static void Finalize(const ClientTaskPtr& task);
 
 private:
-    Status AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const;
-    const std::unordered_map<std::uint32_t, std::size_t>* valueSizes_{nullptr};
-    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>* offsetMaps_{nullptr};
-
     static Status BuildTransportTasks(const ClientTaskPtr& task);
     static Status DispatchTask(const ClientTaskPtr& task);
     static Status BuildResult(const ClientTaskPtr& task, TaskResult& result);
