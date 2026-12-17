@@ -247,8 +247,9 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHi
 // -----------------------------------------------------------------------------
 
 Status ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
-                     const KvModelConfig& cfg, bool isA5, std::vector<NamespaceSlicePlan>& outPlans)
+                     const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
+    const bool isA5 = cfg.vllm.deviceType == AscendDeviceType::A5;
     if (cfg.blockSize % kVllmKernelBlockSize != 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "vllm_ascend DSA requires model.block_size as positive multiple of "
@@ -381,7 +382,7 @@ Status ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geo
 }
 
 Status AppendVllmDsv4SwaLayout(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
-                               const KvModelConfig& cfg, bool isA5, std::uint32_t firstGroup,
+                               const KvModelConfig& cfg, std::uint32_t firstGroup,
                                std::vector<NamespaceSlicePlan>& plans)
 {
     const auto slots = geom.kvSources.size();
@@ -389,7 +390,8 @@ Status AppendVllmDsv4SwaLayout(const ModelGeometrySpec& spec, const Dsv4Geometry
         return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid SWA group size");
     }
     const std::uint64_t dim = geom.headDim;
-    const auto bytesPerToken = isA5 ? dim + (dim / 32) * 2 : dim * 2;
+    const auto bytesPerToken =
+        cfg.vllm.deviceType == AscendDeviceType::A5 ? dim + (dim / 32) * 2 : dim * 2;
     const auto sliceBytes = bytesPerToken * cfg.blockSize;
     const auto layers = spec.numHiddenLayers + cfg.mtpLayers;
 
@@ -412,17 +414,17 @@ Status AppendVllmDsv4SwaLayout(const ModelGeometrySpec& spec, const Dsv4Geometry
 // DeepSeek-V4.1-Flash vLLM-Ascend v0.30.0 multi-group bulk layout (PP=1).
 // Mirrors vllm_ascend@v0.30.0 models/deepseek_v41/cache_config.py and pool_worker.py.
 Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
-                      const KvModelConfig& cfg, bool isA5,
-                      std::vector<NamespaceSlicePlan>& outPlans)
+                      const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
     const std::uint32_t headDim = geom.headDim;
+    const bool isA5 = cfg.vllm.deviceType == AscendDeviceType::A5;
     const std::uint32_t requiredAlign = isA5 ? kDsv4A5IndexFoldRows : 2U;
     if (cfg.blockSize % requiredAlign != 0) {
         return Status::Error(
             StatusCode::INVALID_ARGUMENT,
             std::string("vllm_ascend deepseek-v4.1-flash requires model.block_size as positive "
                         "multiple of ") +
-                std::to_string(requiredAlign) + " for device_type=" + cfg.vllm.deviceType);
+                std::to_string(requiredAlign));
     }
 
     // Per-row / per-token byte sizes matching vllm_ascend/models/deepseek_v41/cache_config.py.
@@ -467,7 +469,7 @@ Status ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geo
 
     if (cfg.vllm.swaBoundedReplay) { return Status::OK(); }
     // Non-cacheable compressor state still occupies group 1 when present.
-    return AppendVllmDsv4SwaLayout(spec, geom, cfg, isA5, hasState ? 2U : 1U, outPlans);
+    return AppendVllmDsv4SwaLayout(spec, geom, cfg, hasState ? 2U : 1U, outPlans);
 }
 
 Status ComputeSglangDsv4PageBytes(const std::string& kvLayout, const std::string& attentionBackend,
@@ -633,8 +635,7 @@ Status ExpandSglangDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& g
 // Mirrors vllm_ascend@v0.30.0 models/glm5next/{cache_config.py,attention.py,kda.py,kv_cache.py},
 // patch/platform/patch_mamba_config.py, worker/model_runner_v1.py, and pool_worker.py.
 Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaGeometrySpec& geom,
-                              const KvModelConfig& cfg, bool isA5,
-                              std::vector<NamespaceSlicePlan>& outPlans)
+                              const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
     if (geom.linearNumHeads % cfg.tpSize != 0) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
@@ -668,7 +669,7 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
     if (dtype == "bf16" || dtype == "fp16" || dtype == "bfloat16" || dtype == "float16") {
         mainPerTok = static_cast<std::uint64_t>(geom.dsa.kvLoraRank) * 2ULL;
     } else if (dtype == "c8" || dtype == "int8" || dtype == "fp8") {
-        if (dtype == "fp8" && !isA5) {
+        if (dtype == "fp8" && cfg.vllm.deviceType != AscendDeviceType::A5) {
             return Status::Error(
                 StatusCode::UNSUPPORTED,
                 "vllm_ascend v0.30.0 hybrid_kda_dsa model.kv_cache_dtype=fp8 requires "
@@ -813,6 +814,34 @@ Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaG
     return Status::OK();
 }
 
+Status ExpandVllmLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                        std::vector<NamespaceSlicePlan>& plans)
+{
+    if (const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry)) {
+        return ExpandVllmDsa(spec, *dsa, cfg, plans);
+    }
+    if (const auto* dsv4 = std::get_if<Dsv4GeometrySpec>(&spec.geometry)) {
+        return ExpandVllmDsv4(spec, *dsv4, cfg, plans);
+    }
+    return ExpandVllmHybridKdaDsa(spec, std::get<HybridKdaDsaGeometrySpec>(spec.geometry), cfg,
+                                  plans);
+}
+
+Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
+                          std::vector<NamespaceSlicePlan>& plans)
+{
+    Status status;
+    if (const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry)) {
+        status = ExpandSglangDsa(spec, *dsa, cfg, plans);
+    } else {
+        status = ExpandSglangDsv4(spec, std::get<Dsv4GeometrySpec>(spec.geometry), cfg, plans);
+    }
+    if (!status.ok()) { return status; }
+    // One warmup object in the base namespace is shared across PP ranks.
+    plans.push_back({cfg.baseKvns, {kSglangWarmupObjectBytes}});
+    return Status::OK();
+}
+
 }  // namespace
 
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
@@ -822,41 +851,8 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
     const ModelGeometrySpec* spec = nullptr;
     auto status = ResolveModelSpec(engine, modelConfig, spec);
     if (!status.ok()) { return status; }
-    if (modelConfig.baseKvns.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.base_kvns is required");
-    }
-    if (modelConfig.blockSize == 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.block_size must be positive");
-    }
-    const auto device = ToLower(modelConfig.vllm.deviceType);
-    const bool isA5 = device == "a5";
-    if (engine == InferenceEngine::VLLM_ASCEND && device != "a2" && device != "a3" && !isA5) {
-        return Status::Error(StatusCode::UNSUPPORTED,
-                             "unsupported model.vllm.device_type: " + device);
-    }
-    const bool hardwareLayout = engine == InferenceEngine::VLLM_ASCEND &&
-                                std::holds_alternative<Dsv4GeometrySpec>(spec->geometry);
-    if (!hardwareLayout && modelConfig.kvCacheDtype.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
-    }
-
-    if (const auto* dsa = std::get_if<DsaGeometrySpec>(&spec->geometry)) {
-        status = (engine == InferenceEngine::VLLM_ASCEND)
-                     ? ExpandVllmDsa(*spec, *dsa, modelConfig, isA5, plans)
-                     : ExpandSglangDsa(*spec, *dsa, modelConfig, plans);
-    } else if (const auto* dsv4 = std::get_if<Dsv4GeometrySpec>(&spec->geometry)) {
-        status = (engine == InferenceEngine::VLLM_ASCEND)
-                     ? ExpandVllmDsv4(*spec, *dsv4, modelConfig, isA5, plans)
-                     : ExpandSglangDsv4(*spec, *dsv4, modelConfig, plans);
-    } else {
-        status = ExpandVllmHybridKdaDsa(*spec, std::get<HybridKdaDsaGeometrySpec>(spec->geometry),
-                                        modelConfig, isA5, plans);
-    }
-    // SGLang writes one warmup object in the base namespace, shared across PP ranks.
-    if (status.ok() && engine == InferenceEngine::SGLANG) {
-        plans.push_back({modelConfig.baseKvns, {kSglangWarmupObjectBytes}});
-    }
-    return status;
+    return engine == InferenceEngine::VLLM_ASCEND ? ExpandVllmLayout(*spec, modelConfig, plans)
+                                                  : ExpandSglangLayout(*spec, modelConfig, plans);
 }
 
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignment,

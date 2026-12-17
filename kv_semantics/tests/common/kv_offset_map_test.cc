@@ -123,29 +123,57 @@ TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesSliceOffsetsWithAndWithoutPaddin
     }
 }
 
-TEST(KvOffsetMapTest, ValidatesParsedAndDirectModelInputsBeforeExpansion)
+TEST(KvOffsetMapTest, ParsesDeviceAndRejectsInvalidCommonOptionsBeforeLayout)
+{
+    const auto engine = InferenceEngine::VLLM_ASCEND;
+    KvModelConfig cfg;
+    std::unordered_map<std::string, std::string> attrs = {
+        {"model.name",             "glm-5.2" },
+        {"model.base_kvns",        "tenant-a"},
+        {"model.block_size",       "128"     },
+        {"model.kv_cache_dtype",   "bf16"    },
+        {"model.vllm.device_type", "A5"      }
+    };
+    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, engine, cfg).ok());
+    EXPECT_EQ(cfg.vllm.deviceType, AscendDeviceType::A5);
+    attrs["model.vllm.device_type"] = "a3";
+    ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, engine, cfg).ok());
+    EXPECT_EQ(cfg.vllm.deviceType, AscendDeviceType::A3);
+    attrs["model.vllm.device_type"] = "unknown";
+    EXPECT_EQ(BuildModelConfigFromAttrs(attrs, engine, cfg).code, StatusCode::UNSUPPORTED);
+    attrs.erase("model.vllm.device_type");
+    for (const auto* key : {"model.base_kvns", "model.block_size"}) {
+        auto missing = attrs;
+        missing.erase(key);
+        const auto status = BuildModelConfigFromAttrs(missing, engine, cfg);
+        EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT);
+        EXPECT_NE(status.message.find(key), std::string::npos) << status.message;
+    }
+    for (const auto* key : {"model.block_size", "model.tp_size"}) {
+        auto invalid = attrs;
+        invalid[key] = "0";
+        const auto status = BuildModelConfigFromAttrs(invalid, engine, cfg);
+        EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT);
+        EXPECT_NE(status.message.find(key), std::string::npos) << status.message;
+    }
+}
+
+TEST(KvOffsetMapTest, ValidatesModelOptionsBeforeExpansion)
 {
     const auto engine = InferenceEngine::VLLM_ASCEND;
     std::vector<NamespaceSlicePlan> plans;
     auto cfg = MakeGlm52VllmConfig(false);
-    cfg.vllm.deviceType = "A5";
-    ASSERT_TRUE(ComputeModelLayout(engine, cfg, plans).ok());
-    cfg.vllm.deviceType = "unknown";
-    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::UNSUPPORTED);
-    EXPECT_TRUE(plans.empty());
-
-    for (const auto* key :
-         {"model.block_size", "model.tp_size", "model.pp_size", "model.pp_layer_counts"}) {
+    for (const auto* key : {"model.pp_size", "model.pp_layer_counts"}) {
         std::unordered_map<std::string, std::string> attrs = {
             {"model.name",           "glm-5.2" },
             {"model.base_kvns",      "tenant-a"},
             {"model.block_size",     "128"     },
-            {"model.kv_cache_dtype", "bf16"    }
+            {"model.kv_cache_dtype", "bf16"    },
+            {key,                    "0"       }
         };
-        attrs[key] = "0";
-        auto status = BuildModelConfigFromAttrs(attrs, engine, cfg);
-        if (status.ok()) { status = ComputeModelLayout(engine, cfg, plans); }
-        EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT) << key;
+        ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, engine, cfg).ok());
+        const auto status = ComputeModelLayout(engine, cfg, plans);
+        EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT);
         EXPECT_NE(status.message.find(key), std::string::npos) << status.message;
     }
     cfg = MakeGlm52VllmConfig(false);
@@ -154,9 +182,7 @@ TEST(KvOffsetMapTest, ValidatesParsedAndDirectModelInputsBeforeExpansion)
     cfg.vllm.layerwiseMaxTransferBytes = 0;
     cfg.kvCacheDtype.clear();
     EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
-    cfg = MakeGlm52VllmConfig(false);
-    cfg.baseKvns.clear();
-    EXPECT_EQ(ComputeModelLayout(engine, cfg, plans).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_TRUE(plans.empty());
 }
 
 TEST(KvOffsetMapTest, VllmDefaultsToBulkUnlessLayerwiseIsEnabled)
@@ -324,7 +350,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     auto int8Fp8Cfg = MakeGlm52VllmConfig(true);
     int8Fp8Cfg.kvCacheDtype = "int8";
     int8Fp8Cfg.indexerKvDtype = "fp8";
-    int8Fp8Cfg.vllm.deviceType = "a5";
+    int8Fp8Cfg.vllm.deviceType = AscendDeviceType::A5;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, int8Fp8Cfg, kTestOffsetAlignment,
                                     mapsByGnsid, mappings)
                     .ok());
@@ -356,9 +382,9 @@ TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
     cfg.name = "glm-5.3";
     cfg.kvCacheDtype = "fp8";
     cfg.indexerKvDtype = "fp8";
-    cfg.vllm.deviceType = "a2";
+    cfg.vllm.deviceType = AscendDeviceType::A2;
     EXPECT_EQ(compute().code, StatusCode::UNSUPPORTED);
-    cfg.vllm.deviceType = "a5";
+    cfg.vllm.deviceType = AscendDeviceType::A5;
     ASSERT_TRUE(compute().ok());
     ExpectSlices(maps, "tenant-a", GlmVllmSlices(0, 78, {83968}, {16384, 512}));
     cfg.indexerKvDtype = "mxfp4";
@@ -367,7 +393,7 @@ TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
     cfg.kvCacheDtype = "turboquant_4bit_nc";
     cfg.indexerKvDtype = "int8";
     EXPECT_EQ(compute().code, StatusCode::UNSUPPORTED);
-    cfg.vllm.deviceType = "a3";
+    cfg.vllm.deviceType = AscendDeviceType::A3;
     ASSERT_TRUE(compute().ok());
     ExpectSlices(maps, "tenant-a", GlmVllmSlices(0, 78, {49408}, {16384, 256}));
 }
@@ -658,7 +684,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     //    One SWA key for all ten groups. Compressor state in group1 is not cacheable.
     KvModelConfig vllmBulk = vllmLayerwise;
     vllmBulk.useLayerwise = false;
-    vllmBulk.vllm.deviceType = "a2";
+    vllmBulk.vllm.deviceType = AscendDeviceType::A2;
     auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmBulk, kTestOffsetAlignment,
                                       mapsByGnsid, mappings);
     ASSERT_TRUE(status.ok()) << status.message;
@@ -687,7 +713,7 @@ TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
     // 3) vLLM-Ascend A5 bulk + 3 DSpark draft SWA layers (group12):
     //    group0 has 13 slices including L20 k_cache_folded (8,704 B) before L20 long_kv (40,960 B).
     KvModelConfig vllmA5 = vllmBulk;
-    vllmA5.vllm.deviceType = "a5";
+    vllmA5.vllm.deviceType = AscendDeviceType::A5;
     vllmA5.mtpLayers = 3;
     status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmA5, kTestOffsetAlignment,
                                  mapsByGnsid, mappings);
@@ -1437,14 +1463,14 @@ TEST(KvOffsetMapTest, Glm53FlashVllmAscendHybridKdaDsaExactLayoutsAndGuards)
     //    vllm-ascend v0.30.0 glm5_next.
     KvModelConfig vllmFp8A5 = vllmC8;
     vllmFp8A5.kvCacheDtype = "fp8";
-    vllmFp8A5.vllm.deviceType = "a5";
+    vllmFp8A5.vllm.deviceType = AscendDeviceType::A5;
     ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmFp8A5, kTestOffsetAlignment,
                                     mapsByGnsid, mappings)
                     .ok());
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_group0_pp0")).valueSizeBytes, 54179840U);
 
     KvModelConfig vllmFp8A2 = vllmFp8A5;
-    vllmFp8A2.vllm.deviceType = "a2";
+    vllmFp8A2.vllm.deviceType = AscendDeviceType::A2;
     EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmFp8A2, kTestOffsetAlignment,
                                   mapsByGnsid, mappings)
                   .code,

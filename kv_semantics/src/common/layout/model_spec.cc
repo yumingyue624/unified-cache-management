@@ -126,6 +126,11 @@ Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelC
             StatusCode::UNSUPPORTED,
             "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
     }
+    const bool hardwareLayout = engine == InferenceEngine::VLLM_ASCEND &&
+                                std::holds_alternative<Dsv4GeometrySpec>(spec.geometry);
+    if (!hardwareLayout && modelConfig.kvCacheDtype.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.kv_cache_dtype is required");
+    }
     return Status::OK();
 }
 
@@ -164,9 +169,6 @@ Status ValidatePipeline(const KvModelConfig& cfg, const ModelGeometrySpec& spec)
 
 Status ValidateModelOptions(const KvModelConfig& modelConfig, const ModelGeometrySpec& spec)
 {
-    if (modelConfig.tpSize == 0) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "model.tp_size must be positive");
-    }
     if (modelConfig.mtpLayers > spec.numNextnPredictLayers) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "model.mtp_layers exceeds model num_nextn_predict_layers");

@@ -32,9 +32,11 @@
 
 namespace kv {
 
+enum class AscendDeviceType { A2, A3, A5 };
+
 struct VllmModelOptions {
     bool swaBoundedReplay{false};
-    std::string deviceType{"a5"};
+    AscendDeviceType deviceType{AscendDeviceType::A5};
     // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};
     // Mamba/KDA conv_state cache dtype ("auto"/"bf16"/"bfloat16" -> 2B, "float32"/"fp32" -> 4B).
@@ -119,8 +121,7 @@ struct ModelGeometrySpec {
     bool supportsSglang{false};
 };
 
-// Parse model fields only. ResolveModelSpec and ComputeModelLayout validate their values
-// for both file-based and programmatic callers. Without model.* fields the layout stays disabled.
+// Parse and validate common options. Without model.* fields the layout stays disabled.
 Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::string>& attrs,
                                  InferenceEngine engine, KvModelConfig& modelConfig);
 

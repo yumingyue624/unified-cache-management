@@ -33,6 +33,7 @@ namespace {
 TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 {
     KvModelConfig cfg;
+    cfg.kvCacheDtype = "bf16";
     const ModelGeometrySpec* spec = nullptr;
 
     cfg.name = "GLM-5.2";
@@ -71,6 +72,9 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
     cfg.mtpLayers = 0;
     cfg.vllm.numSpeculativeTokens = 0;
     cfg.name = "deepseek-v4.1-flash";
+    cfg.kvCacheDtype.clear();
+    EXPECT_EQ(ResolveModelSpec(InferenceEngine::SGLANG, cfg, spec).code,
+              StatusCode::INVALID_ARGUMENT);
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).ok());
     ASSERT_NE(spec, nullptr);
     ASSERT_TRUE(std::holds_alternative<Dsv4GeometrySpec>(spec->geometry));
@@ -93,6 +97,7 @@ TEST(ModelSpecTest, ResolvesBuiltInGeometryAndEngineCapabilities)
 TEST(ModelSpecTest, RejectsUnknownModelAndInvalidOptions)
 {
     KvModelConfig cfg;
+    cfg.kvCacheDtype = "bf16";
     const ModelGeometrySpec* spec = nullptr;
     EXPECT_EQ(ResolveModelSpec(InferenceEngine::VLLM_ASCEND, cfg, spec).code,
               StatusCode::INVALID_ARGUMENT);
@@ -124,7 +129,8 @@ TEST(ModelConfigTest, IgnoresUnrelatedAttrsAndResetsPreviousModel)
 TEST(ModelConfigTest, LoadFromFileKeepsLastModelValueForLayout)
 {
     const std::string path = "kv-model-attrs.conf";
-    std::ofstream(path) << "model.name=glm-5.2\nmodel.block_size=bad\nmodel.block_size=128\n"
+    std::ofstream(path) << "model.name=glm-5.2\nmodel.base_kvns=tenant-a\nmodel.block_size="
+                           "bad\nmodel.block_size=128\n"
                         << "model.block_size=256\ninference.engine=vllm_ascend\n";
     KvClientConfig cfg;
     auto status = KvClientConfig::LoadFromFile(path, cfg);
@@ -139,7 +145,7 @@ TEST(ModelConfigTest, LoadFromFileKeepsLastModelValueForLayout)
 TEST(ModelConfigTest, ReadsVllmOptionsAndResolvesModel)
 {
     KvModelConfig model;
-    EXPECT_EQ(model.vllm.deviceType, "a5");
+    EXPECT_EQ(model.vllm.deviceType, AscendDeviceType::A5);
     const std::unordered_map<std::string, std::string> attrs = {
         {"model.name",                        "GLM-5.3-Flash"},
         {"model.base_kvns",                   "tenant-a"     },
@@ -160,7 +166,7 @@ TEST(ModelConfigTest, ReadsVllmOptionsAndResolvesModel)
     EXPECT_EQ(model.indexerKvDtype, "bf16");
     EXPECT_EQ(model.tpSize, 8U);
     EXPECT_FALSE(model.useLayerwise);
-    EXPECT_EQ(model.vllm.deviceType, "a2");
+    EXPECT_EQ(model.vllm.deviceType, AscendDeviceType::A2);
     EXPECT_EQ(model.mtpLayers, 1U);
     EXPECT_EQ(model.vllm.numSpeculativeTokens, 2U);
     EXPECT_EQ(model.vllm.mambaCacheDtype, "float32");
@@ -173,12 +179,14 @@ TEST(ModelConfigTest, ReadsSglangDraftAndPipelineOptions)
 {
     KvModelConfig model;
     const std::unordered_map<std::string, std::string> attrs = {
-        {"model.name",                     "glm-5.2"},
-        {"model.pp_layer_counts",          "40, 38" },
-        {"model.pp_size",                  "2"      },
-        {"model.sglang.attention_backend", "trtllm" },
-        {"model.mtp_layers",               "1"      },
-        {"model.sglang.draft_kv_dtype",    "bf16"   }
+        {"model.name",                     "glm-5.2" },
+        {"model.base_kvns",                "tenant-a"},
+        {"model.block_size",               "64"      },
+        {"model.pp_layer_counts",          "40, 38"  },
+        {"model.pp_size",                  "2"       },
+        {"model.sglang.attention_backend", "trtllm"  },
+        {"model.mtp_layers",               "1"       },
+        {"model.sglang.draft_kv_dtype",    "bf16"    }
     };
     ASSERT_TRUE(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).ok());
     EXPECT_EQ(model.ppSize, 2U);
@@ -192,6 +200,8 @@ TEST(ModelConfigTest, ReadsDeepSeekLayoutSeparatelyFromDtype)
     KvModelConfig model;
     const std::unordered_map<std::string, std::string> attrs = {
         {"model.name",                                     "deepseek-v4.1-flash"},
+        {"model.base_kvns",                                "tenant-a"           },
+        {"model.block_size",                               "256"                },
         {"model.kv_cache_dtype",                           "fp8_e4m3"           },
         {"model.sglang.kv_layout",                         "v41_fp8_new"        },
         {"model.sglang.enable_encoder_swa_bounded_replay", "true"               }
@@ -211,6 +221,7 @@ TEST(ModelConfigTest, RejectsMissingNameAndExplicitOptionsForAnotherEngine)
     EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::SGLANG, model).code,
               StatusCode::INVALID_ARGUMENT);
     attrs["model.name"] = "glm-5.2";
+    attrs["model.base_kvns"] = "tenant-a";
     auto status = BuildModelConfigFromAttrs(attrs, InferenceEngine::GENERIC, model);
     const ModelGeometrySpec* spec = nullptr;
     if (status.ok()) { status = ResolveModelSpec(InferenceEngine::GENERIC, model, spec); }
@@ -228,8 +239,11 @@ TEST(ModelConfigTest, RequiresConsistentPipelinePartition)
 {
     KvModelConfig model;
     std::unordered_map<std::string, std::string> attrs = {
-        {"model.name",    "glm-5.2"},
-        {"model.pp_size", "2"      }
+        {"model.name",           "glm-5.2" },
+        {"model.base_kvns",      "tenant-a"},
+        {"model.block_size",     "128"     },
+        {"model.kv_cache_dtype", "bf16"    },
+        {"model.pp_size",        "2"       }
     };
     const auto build = [&] {
         auto status = BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model);
@@ -249,6 +263,7 @@ TEST(ModelSpecTest, ValidatesPipelineCountsForEveryModel)
 {
     const ModelGeometrySpec* spec = nullptr;
     KvModelConfig cfg;
+    cfg.kvCacheDtype = "bf16";
     const auto engine = InferenceEngine::VLLM_ASCEND;
     cfg.name = "glm-5.2";
     cfg.ppSize = 2;
@@ -284,8 +299,10 @@ TEST(ModelConfigTest, RejectsInvalidValuesAndUnknownKeys)
              {"model.unknown",                     "1"         }
     }) {
         const std::unordered_map<std::string, std::string> attrs = {
-            {"model.name", "glm-5.2"},
-            {key,          value    }
+            {"model.name",       "glm-5.2" },
+            {"model.base_kvns",  "tenant-a"},
+            {"model.block_size", "128"     },
+            {key,                value     }
         };
         EXPECT_EQ(BuildModelConfigFromAttrs(attrs, InferenceEngine::VLLM_ASCEND, model).code,
                   StatusCode::INVALID_ARGUMENT)
