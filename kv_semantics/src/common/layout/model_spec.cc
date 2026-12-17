@@ -46,7 +46,7 @@ ModelGeometrySpec BuildGlmDsaSpec()
     spec.vllm.indexerLayerIndices = {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
                                      38, 42, 46, 50, 54, 58, 62, 66, 70, 74};
 
-    spec.supportsSglang = true;
+    spec.sglang.supportsDirectLinker = true;
     return spec;
 }
 
@@ -86,7 +86,7 @@ ModelGeometrySpec BuildDeepseekV41FlashSpec()
     };
     spec.geometry = std::move(geom);
 
-    spec.supportsSglang = true;
+    spec.sglang.supportsDirectLinker = true;
     return spec;
 }
 
@@ -169,10 +169,10 @@ Status ValidateEngineSupport(InferenceEngine engine, const KvModelConfig& modelC
                 StatusCode::INVALID_ARGUMENT,
                 "model.vllm.layerwise_max_transfer_bytes requires model.use_layerwise=true");
         }
-    } else if (!spec.supportsSglang) {
+    } else if (!spec.sglang.supportsDirectLinker) {
         return Status::Error(
             StatusCode::UNSUPPORTED,
-            "engine 'sglang' is not supported for model '" + modelConfig.name + "'");
+            "SGLang Direct Linker is not supported for model '" + modelConfig.name + "'");
     }
     const bool hardwareLayout = engine == InferenceEngine::VLLM_ASCEND &&
                                 std::holds_alternative<Dsv4GeometrySpec>(spec.geometry);
