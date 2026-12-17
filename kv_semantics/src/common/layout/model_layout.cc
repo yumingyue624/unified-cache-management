@@ -144,6 +144,13 @@ std::unordered_set<std::uint32_t> BuildActiveIndexerLayerSet(std::uint32_t numHi
     return active;
 }
 
+std::string GetVllmDsaNamespace(const KvModelConfig& cfg, std::uint32_t ppRank)
+{
+    if (!cfg.useLayerwise) { return FormatNamespaceName(cfg.baseKvns, "group0", ppRank); }
+    if (cfg.ppSize == 1) { return cfg.baseKvns; }
+    return FormatNamespaceName(cfg.baseKvns, "", ppRank);
+}
+
 void ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
                    const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
 {
@@ -159,7 +166,6 @@ void ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
     const std::uint64_t idxScaleSliceBytes = idxScalePerTok * cfg.blockSize;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
-    const bool bulkMode = !cfg.useLayerwise;
 
     // Ascend SFA allocates each component separately, including for multi-page blocks.
     auto appendLayerSlices = [&](bool hasIndexer, std::vector<std::uint64_t>& outSlices) {
@@ -177,16 +183,7 @@ void ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     outPlans.reserve(cfg.ppSize);
     for (std::uint32_t ppRank = 0; ppRank < cfg.ppSize; ++ppRank) {
         NamespaceSlicePlan plan;
-        if (bulkMode) {
-            // ChunkPoolKey always emits @pp_rank:<r>@group:0 -> <base>_group0_pp<r>.
-            plan.namespaceName = FormatNamespaceName(cfg.baseKvns, "group0", ppRank);
-        } else if (cfg.ppSize == 1) {
-            // vllm-ascend v0.30.0 single-group layerwise PP=1 emits no @pp_rank -> <base>.
-            plan.namespaceName = cfg.baseKvns;
-        } else {
-            // PP>1 emits @pp_rank:<r> -> <base>_pp<r>.
-            plan.namespaceName = FormatNamespaceName(cfg.baseKvns, "", ppRank);
-        }
+        plan.namespaceName = GetVllmDsaNamespace(cfg, ppRank);
 
         const LayerRange range = ranges[ppRank];
         for (std::uint32_t layer = range.start; layer < range.end; ++layer) {

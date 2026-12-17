@@ -381,6 +381,43 @@ TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
     ExpectSlices(maps, "tenant-a", GlmVllmSlices(0, 78, {49408}, {16384, 256}));
 }
 
+TEST(KvOffsetMapTest, VllmDsaConnectorKeysResolveToPlannedNamespaces)
+{
+    constexpr auto engine = InferenceEngine::VLLM_ASCEND;
+    auto resolver = CreateDefaultKeyResolver({engine}, 0U);
+    auto check = [&](bool layerwise, const std::vector<std::string>& keys) {
+        auto cfg = MakeGlm52VllmConfig(layerwise);
+        if (keys.size() == 2) {
+            cfg.ppSize = 2;
+            cfg.ppLayerCounts = {38, 40};
+        }
+        std::vector<NamespaceSlicePlan> plans;
+        ASSERT_TRUE(ComputeModelLayout(engine, cfg, plans).ok());
+        ASSERT_EQ(plans.size(), keys.size());
+        for (std::size_t rank = 0; rank < keys.size(); ++rank) {
+            SCOPED_TRACE(keys[rank]);
+            ResolvedCacheKey resolved;
+            ASSERT_TRUE(
+                resolver->Resolve(CacheKey::FromString(keys[rank]), cfg.baseKvns, resolved).ok());
+            EXPECT_EQ(resolved.gnsid, HashNamespace(plans[rank].namespaceName));
+        }
+    };
+
+    // Keep these vLLM-Ascend v0.30.0 keys independent of the layout formatter.
+    // Bulk keys carry both group and PP rank, even for a single stage.
+    const std::string bulk0 =
+        "glm-5.2@dcp:0@head_or_tp_rank:0@pp_rank:0@group:0@cache_role:kv@cache_family:default@abcd";
+    const std::string bulk1 =
+        "glm-5.2@dcp:0@head_or_tp_rank:0@pp_rank:1@group:0@cache_role:kv@cache_family:default@abcd";
+    check(false, {bulk0});
+    check(false, {bulk0, bulk1});
+
+    // Single-group layerwise keys omit the group and only include PP rank for multiple stages.
+    check(true, {"glm-5.2@abcd@0"});
+    check(true, {"glm-5.2@mooncake_pp_v3:1234@pp_rank:0@abcd@0",
+                 "glm-5.2@mooncake_pp_v3:1234@pp_rank:1@abcd@0"});
+}
+
 TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
