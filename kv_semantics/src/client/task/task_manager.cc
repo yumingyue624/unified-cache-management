@@ -133,31 +133,6 @@ Status ClientTaskManager::Drain(std::uint64_t waitTimeoutMs)
     return finalStatus;
 }
 
-void ClientTaskManager::ConfigureOffsets(
-    const std::unordered_map<std::uint32_t, std::size_t>& valueSizes,
-    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps)
-{
-    valueSizes_ = &valueSizes;
-    offsetMaps_ = &offsetMaps;
-}
-
-void ClientTaskManager::ResetOffsets()
-{
-    valueSizes_ = nullptr;
-    offsetMaps_ = nullptr;
-}
-
-Status ClientTaskManager::AlignWithOffsetMap(std::vector<ResolvedKVBuffer>& entries) const
-{
-    if (!offsetMaps_ || offsetMaps_->empty()) { return Status::OK(); }
-    OffsetMapAligner aligner{*offsetMaps_, *valueSizes_};
-    for (auto& entry : entries) {
-        auto status = aligner.AlignEntry(entry.key.gnsid, entry.offset, entry.buffer.region.size);
-        if (!status.ok()) { return status; }
-    }
-    return Status::OK();
-}
-
 Status ClientTaskManager::Process(const ClientTaskPtr& task)
 {
     if (!task) {
@@ -165,8 +140,7 @@ Status ClientTaskManager::Process(const ClientTaskPtr& task)
     }
     task->state.store(ClientTaskState::INFLIGHT, std::memory_order_release);
 
-    auto status = AlignWithOffsetMap(task->entries);
-    if (status.ok()) { status = BuildTransportTasks(task); }
+    auto status = BuildTransportTasks(task);
     if (!status.ok()) {
         CompleteWithError(task, status);
         return status;

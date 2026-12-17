@@ -1089,6 +1089,20 @@ TEST(KvClientImplTest, SglangIndexerReadsOnlyAlignWithModelLayout)
         ASSERT_EQ(state->submittedEntries.size(), 1U);
         EXPECT_EQ(state->submittedEntries[0].offset, expectedOffset);
         EXPECT_EQ(state->submittedEntries[0].buffer.region.size, data.size());
+
+        if (useModel) {
+            // Reject the entire batch before enqueueing, even for an identity map.
+            auto invalid = entry;
+            ++invalid.offset;
+            EXPECT_EQ(client->LoadAsync({entry, invalid}, taskId, options).code,
+                      StatusCode::INVALID_ARGUMENT);
+            EXPECT_EQ(taskId, kInvalidTaskId);
+            invalid = entry;
+            --invalid.buffer.region.size;
+            EXPECT_EQ(client->StoreAsync({invalid}, taskId, options).code,
+                      StatusCode::INVALID_ARGUMENT);
+            EXPECT_EQ(taskId, kInvalidTaskId);
+        }
     }
 }
 
