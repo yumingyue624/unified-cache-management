@@ -26,9 +26,9 @@
 #include <limits>
 #include <numeric>
 #include <string>
-#include <string_view>
 #include <unordered_set>
 #include <utility>
+#include "key_resolver.h"
 #include "model_spec.h"
 namespace kv {
 namespace {
@@ -40,19 +40,6 @@ constexpr std::uint32_t kSglangCudaDsv4PageSize = 256;
 constexpr std::uint32_t kDsv4A5IndexFoldRows = 8;
 constexpr std::uint64_t kDsv4A5IndexFoldRowBytes = 544;  // 8 * (64 + 4) packed uint8
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
-
-std::string FormatNamespaceName(std::string_view baseKvns, std::string_view component,
-                                std::uint32_t ppRank)
-{
-    std::string kvns(baseKvns);
-    if (!component.empty()) {
-        kvns.push_back('_');
-        kvns.append(component);
-    }
-    kvns.append("_pp");
-    kvns.append(std::to_string(ppRank));
-    return kvns;
-}
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint32_t alignment)
 {
