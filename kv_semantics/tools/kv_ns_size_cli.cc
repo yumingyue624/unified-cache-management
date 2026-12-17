@@ -25,7 +25,6 @@
 #include <iostream>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -37,8 +36,7 @@
 
 namespace {
 
-kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
-                          std::vector<std::string>& manualOrder)
+kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config)
 {
     std::ifstream file(path);
     if (!file.is_open()) {
@@ -55,10 +53,6 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
         if (key == "inference.engine") {
             auto status = kv::ParseInferenceEngine(value, config.keyResolution.engine);
             if (!status.ok()) { config.keyResolution.engine = kv::InferenceEngine::GENERIC; }
-        } else if (key == "client.namespace_value_sizes") {
-            auto status =
-                kv::ParseNamespaceValueSizes(value, config.namespaceValueSizes, &manualOrder);
-            if (!status.ok()) { return status; }
         } else if (key == "client.offset_alignment") {
             auto status = kv::ParseOffsetAlignment(value, config.offsetAlignmentBytes);
             if (!status.ok()) { return status; }
@@ -70,7 +64,6 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config,
 }
 
 kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
-                                 const std::vector<std::string>& manualOrder,
                                  std::vector<std::pair<std::string, std::size_t>>& ordered)
 {
     const auto engine = config.keyResolution.engine;
@@ -80,24 +73,11 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
     if (!model.Enabled()) {
         return kv::Status::Error(kv::StatusCode::INVALID_ARGUMENT, "model.name is not configured");
     }
-    std::unordered_map<std::uint32_t, std::size_t> sizes;
-    for (const auto& name : manualOrder) {
-        status = kv::RegisterNamespaceSize(sizes, kv::HashNamespace(name), name,
-                                           config.namespaceValueSizes.at(name));
-        if (!status.ok()) { return status; }
-    }
     std::vector<kv::NamespaceSlicePlan> plans;
     status = kv::ComputeModelLayout(engine, model, plans);
     if (!status.ok()) { return status; }
     std::unordered_set<std::uint32_t> emitted;
     for (const auto& plan : plans) {
-        for (const auto& source : plan.sources) {
-            if (sizes.count(kv::HashNamespace(source.namespaceName))) {
-                return kv::Status::Error(
-                    kv::StatusCode::INVALID_ARGUMENT,
-                    "configure " + plan.namespaceName + " instead of " + source.namespaceName);
-            }
-        }
         const auto id = kv::HashNamespace(plan.namespaceName);
         if (!emitted.insert(id).second) {
             return kv::Status::Error(
@@ -105,17 +85,9 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
                 "duplicate namespace or hash collision: " + plan.namespaceName);
         }
         std::size_t bytes = 0;
-        status = kv::ComputeNamespaceSize(
-            plan, static_cast<std::uint32_t>(config.offsetAlignmentBytes), bytes);
-        if (!status.ok()) { return status; }
-        status = kv::RegisterNamespaceSize(sizes, id, plan.namespaceName, bytes);
+        status = kv::ComputeNamespaceSize(plan, config.offsetAlignmentBytes, bytes);
         if (!status.ok()) { return status; }
         ordered.emplace_back(plan.namespaceName, bytes);
-    }
-    for (const auto& name : manualOrder) {
-        if (emitted.insert(kv::HashNamespace(name)).second) {
-            ordered.emplace_back(name, config.namespaceValueSizes.at(name));
-        }
     }
     return kv::Status::OK();
 }
@@ -161,15 +133,14 @@ int main(int argc, char** argv)
     }
 
     kv::KvClientConfig clientConfig;
-    std::vector<std::string> manualOrder;
-    auto status = LoadToolConfig(configPath, clientConfig, manualOrder);
+    auto status = LoadToolConfig(configPath, clientConfig);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
         return 1;
     }
 
     std::vector<std::pair<std::string, std::size_t>> ordered;
-    status = CollectNamespaceSizes(clientConfig, manualOrder, ordered);
+    status = CollectNamespaceSizes(clientConfig, ordered);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
         return 1;

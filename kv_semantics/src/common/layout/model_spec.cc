@@ -391,9 +391,6 @@ Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig
 
     const auto* spec = GetModelSpec(ToLower(modelConfig.name));
     if (spec == nullptr) {
-        if (!modelConfig.Enabled()) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT, "model.name is required");
-        }
         return Status::Error(StatusCode::UNSUPPORTED,
                              "model '" + modelConfig.name + "' has no built-in KV layout");
     }

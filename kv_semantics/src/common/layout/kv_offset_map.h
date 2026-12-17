@@ -43,7 +43,6 @@ struct OffsetMapEntry {
 struct NamespaceOffsetMap {
     std::string namespaceName;
     std::size_t valueSizeBytes{0};
-    bool isIdentity{false};
     // Identity maps still need entries to validate slice boundaries and lengths.
     std::unordered_map<std::uint32_t, OffsetMapEntry> offsetMap;
 };

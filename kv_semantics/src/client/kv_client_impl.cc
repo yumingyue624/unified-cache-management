@@ -127,15 +127,6 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    valueSizesByGnsid_.clear();
-    for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
-        auto [it, inserted] = valueSizesByGnsid_.emplace(HashNamespace(namespaceName), bytes);
-        if (!inserted && it->second != bytes) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "namespace hash collision with conflicting sizes: " + namespaceName);
-        }
-    }
     auto layoutStatus =
         InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceMappings_);
     if (!layoutStatus.ok()) { return layoutStatus; }
@@ -453,15 +444,15 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         }
         resolvedKVBuffer.buffer = entry.buffer;
         resolvedKVBuffer.offset = entry.offset;
-        const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
-        if (mapping != namespaceMappings_.end()) {
-            status = mapping->second.Apply(resolvedKVBuffer);
-            if (!status.ok()) {
-                taskId = kInvalidTaskId;
-                return status;
-            }
-        }
         if (!offsetMaps_.empty()) {
+            const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
+            if (mapping != namespaceMappings_.end()) {
+                status = mapping->second.Apply(resolvedKVBuffer);
+                if (!status.ok()) {
+                    taskId = kInvalidTaskId;
+                    return status;
+                }
+            }
             status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
                                         resolvedKVBuffer.buffer.region.size);
             if (!status.ok()) {

@@ -24,7 +24,6 @@
 #include "kv_offset_map.h"
 #include <utility>
 #include "key_resolver.h"
-#include "utils/config_utils.h"
 
 namespace kv {
 
@@ -61,7 +60,6 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
             entryMap.offsetMap.emplace(rawOffset, OffsetMapEntry{offsets[i], length});
             rawOffset += length;
         }
-        entryMap.isIdentity = entryMap.valueSizeBytes == rawOffset;
 
         built.emplace(gnsid, std::move(entryMap));
     }
@@ -106,26 +104,28 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
                            NamespaceMappings& mappings)
 {
+    valueSizesByGnsid.clear();
     outOffsetMaps.clear();
     mappings.clear();
     KvModelConfig model;
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
-    if (!model.Enabled()) { return Status::OK(); }
-    status = ComputeKvOffsetMaps(config.keyResolution.engine, model,
-                                 static_cast<std::uint32_t>(config.offsetAlignmentBytes),
+    if (!model.Enabled()) {
+        for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
+            auto [it, inserted] = valueSizesByGnsid.emplace(HashNamespace(namespaceName), bytes);
+            if (!inserted && it->second != bytes) {
+                return Status::Error(
+                    StatusCode::INVALID_ARGUMENT,
+                    "namespace hash collision with conflicting sizes: " + namespaceName);
+            }
+        }
+        return Status::OK();
+    }
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
                                  outOffsetMaps, mappings);
     if (!status.ok()) { return status; }
-    for (const auto& source : mappings) {
-        if (valueSizesByGnsid.count(source.first)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "configure the merged namespace size instead of a source group");
-        }
-    }
     for (const auto& [gnsid, nsMap] : outOffsetMaps) {
-        status = RegisterNamespaceSize(valueSizesByGnsid, gnsid, nsMap.namespaceName,
-                                       nsMap.valueSizeBytes);
-        if (!status.ok()) { return status; }
+        valueSizesByGnsid.emplace(gnsid, nsMap.valueSizeBytes);
     }
     return Status::OK();
 }
@@ -155,7 +155,7 @@ Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
             "slice length mismatch with offset map: length=" + std::to_string(length) +
                 " expected=" + std::to_string(offIt->second.expectedLength));
     }
-    if (!activeMap->isIdentity) { offset = offIt->second.asuOffset; }
+    offset = offIt->second.asuOffset;
     return Status::OK();
 }
 

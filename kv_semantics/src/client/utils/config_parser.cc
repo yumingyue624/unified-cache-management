@@ -41,20 +41,17 @@ Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine)
     return Status::OK();
 }
 
-Status ParseOffsetAlignment(const std::string& value, int& alignmentBytes)
+Status ParseOffsetAlignment(const std::string& value, std::uint32_t& alignmentBytes)
 {
-    int parsed = 0;
-    if (!TryParseConfigInteger(value, parsed) || parsed < 0) {
+    if (!TryParseConfigInteger(value, alignmentBytes)) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "invalid offset alignment in bytes: " + value);
     }
-    alignmentBytes = parsed;
     return Status::OK();
 }
 
 Status ParseNamespaceValueSizes(const std::string& value,
-                                std::unordered_map<std::string, std::size_t>& outSizes,
-                                std::vector<std::string>* outOrder)
+                                std::unordered_map<std::string, std::size_t>& outSizes)
 {
     for (const auto& entry : SplitConfigValue(value, ',')) {
         const auto pos = entry.rfind(':');
@@ -68,19 +65,6 @@ Status ParseNamespaceValueSizes(const std::string& value,
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "duplicate namespace: " + namespaceName);
         }
-        if (outOrder != nullptr) { outOrder->push_back(namespaceName); }
-    }
-    return Status::OK();
-}
-
-Status RegisterNamespaceSize(std::unordered_map<std::uint32_t, std::size_t>& sizes,
-                             std::uint32_t gnsid, const std::string& name, std::size_t bytes)
-{
-    const auto [it, inserted] = sizes.emplace(gnsid, bytes);
-    if (!inserted && it->second != bytes) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "conflicting namespace_value_sizes for '" + name + "': configured=" +
-                                 std::to_string(it->second) + " expected=" + std::to_string(bytes));
     }
     return Status::OK();
 }
