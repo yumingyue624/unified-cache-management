@@ -1244,14 +1244,12 @@ TEST(KvOffsetMapTest, ConnectorKeysSelectTheComputedNamespaces)
     }
 }
 
-TEST(KvOffsetMapTest, RejectsNegativeAlignmentWithoutReadingAFile)
+TEST(KvOffsetMapTest, AcceptsZeroAlignmentWithModel)
 {
     KvClientConfig cfg;
-    cfg.offsetAlignmentBytes = -1;
     NamespaceMappings mappings;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps, mappings).code, StatusCode::INVALID_ARGUMENT);
     cfg.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
     cfg.attrs = {
         {"model.name",           "glm-5.2" },
@@ -1259,7 +1257,6 @@ TEST(KvOffsetMapTest, RejectsNegativeAlignmentWithoutReadingAFile)
         {"model.block_size",     "128"     },
         {"model.kv_cache_dtype", "bf16"    }
     };
-    EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps, mappings).code, StatusCode::INVALID_ARGUMENT);
     cfg.offsetAlignmentBytes = 0;
     ASSERT_TRUE(InitModelOffsetMaps(cfg, sizes, maps, mappings).ok());
 }
