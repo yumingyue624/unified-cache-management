@@ -138,7 +138,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
     }
     auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_);
     if (!layoutStatus.ok()) { return layoutStatus; }
-    taskManager_.ConfigureOffsets(config, valueSizesByGnsid_, offsetMaps_);
+    taskManager_.ConfigureOffsets(valueSizesByGnsid_, offsetMaps_);
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
