@@ -64,8 +64,7 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
 struct OffsetMapAligner {
     const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps;
     const std::unordered_map<std::uint32_t, std::size_t>& valueSizes;
-    std::uint32_t lastGnsid{0};
-    bool hasCachedGnsid{false};
+    std::int64_t lastGnsid{-1};
     const NamespaceOffsetMap* activeMap{nullptr};
     std::size_t passthroughLimit{0};
 

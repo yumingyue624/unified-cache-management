@@ -1277,6 +1277,17 @@ TEST(KvOffsetMapTest, InitWithoutModelKeepsManualNamespaceSizes)
     EXPECT_EQ(sizes.at(gnsid), 8192U);
 }
 
+TEST(KvOffsetMapTest, FirstLookupAcceptsBothGnsidExtremes)
+{
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    for (const auto gnsid : {std::uint32_t{0}, std::numeric_limits<std::uint32_t>::max()}) {
+        const std::unordered_map<std::uint32_t, std::size_t> sizes{{gnsid, 512}};
+        OffsetMapAligner aligner{maps, sizes};
+        std::uint32_t offset = 0;
+        EXPECT_TRUE(aligner.AlignEntry(gnsid, offset, 512).ok()) << gnsid;
+    }
+}
+
 TEST(KvOffsetMapTest, IdentityLayoutStillValidatesSliceBoundaries)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
