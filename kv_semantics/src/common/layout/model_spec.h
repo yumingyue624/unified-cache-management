@@ -107,8 +107,6 @@ struct KvModelConfig {
 
     VllmModelOptions vllm;
     SglangModelOptions sglang;
-
-    bool Enabled() const noexcept { return !name.empty(); }
 };
 
 // vLLM-Ascend capability and layout metadata for a built-in model.
@@ -169,7 +167,7 @@ struct ModelGeometrySpec {
     SglangEngineSpec sglang;
 };
 
-// Parse and validate common options. Without model.* fields the layout stays disabled.
+// Parse and validate the model configuration for offset mapping.
 Status BuildModelConfigFromAttrs(const std::unordered_map<std::string, std::string>& attrs,
                                  InferenceEngine engine, KvModelConfig& modelConfig);
 
