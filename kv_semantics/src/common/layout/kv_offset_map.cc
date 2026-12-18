@@ -51,7 +51,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
                                      "' vs '" + dup->second.namespaceName + "'");
         }
 
-        auto status = ComputeNamespaceSize(plan, alignment, entryMap.valueSizeBytes, &offsets);
+        auto status = ComputeNamespaceSize(plan, alignment, entryMap.valueSizeBytes, offsets);
         if (!status.ok()) { return status; }
         entryMap.offsetMap.reserve(offsets.size());
         std::uint32_t rawOffset = 0;
@@ -72,20 +72,41 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
                            std::uint32_t offsetAlignmentBytes,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid)
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
+                           NamespaceMappings& namespaceMappings)
 {
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
     if (!status.ok()) { return status; }
-    return BuildOffsetMaps(plans, offsetAlignmentBytes, offsetMapsByGnsid);
+    status = BuildOffsetMaps(plans, offsetAlignmentBytes, offsetMapsByGnsid);
+    if (!status.ok()) { return status; }
+
+    namespaceMappings.clear();
+    for (const auto& plan : plans) {
+        if (plan.sources.empty()) { continue; }
+        const auto target = HashNamespace(plan.namespaceName);
+        for (const auto& source : plan.sources) {
+            const auto id = HashNamespace(source.namespaceName);
+            // BuildOffsetMaps has checked the entire value against the wire offset limit.
+            NamespaceMapping mapping{target, static_cast<std::uint32_t>(source.baseOffset),
+                                     static_cast<std::uint32_t>(source.sourceSize)};
+            if (offsetMapsByGnsid.count(id) || !namespaceMappings.emplace(id, mapping).second) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "conflicting source namespace: " + source.namespaceName);
+            }
+        }
+    }
+    return Status::OK();
 }
 
 Status InitModelOffsetMaps(const KvClientConfig& config,
                            std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps)
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           NamespaceMappings& mappings)
 {
     valueSizesByGnsid.clear();
     outOffsetMaps.clear();
+    mappings.clear();
     if (!config.enableOffsetMapping) {
         for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
             auto [it, inserted] = valueSizesByGnsid.emplace(HashNamespace(namespaceName), bytes);
@@ -102,7 +123,7 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
     status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
-                                 outOffsetMaps);
+                                 outOffsetMaps, mappings);
     if (!status.ok()) { return status; }
     for (const auto& [gnsid, nsMap] : outOffsetMaps) {
         valueSizesByGnsid.emplace(gnsid, nsMap.valueSizeBytes);

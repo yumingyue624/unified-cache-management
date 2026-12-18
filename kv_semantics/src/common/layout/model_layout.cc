@@ -33,6 +33,7 @@ namespace kv {
 namespace {
 
 constexpr std::size_t kSglangWarmupObjectBytes = 4096U;
+constexpr std::uint64_t kDsv4A5IndexFoldRowBytes = 544;  // 8 * (64 + 4) packed uint8
 constexpr std::uint64_t kMaxProtocolOffset = std::numeric_limits<std::uint32_t>::max();
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint32_t alignment)
@@ -239,25 +240,299 @@ void ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     }
 }
 
+void AppendVllmDsv4SwaLayout(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
+                             const KvModelConfig& cfg, std::uint32_t firstGroup,
+                             std::vector<NamespaceSlicePlan>& plans)
+{
+    const auto slots = geom.kvSources.size();
+    const std::uint64_t dim = geom.headDim;
+    const auto bytesPerToken =
+        cfg.vllm.deviceType == AscendDeviceType::A5 ? dim + (dim / 32) * 2 : dim * 2;
+    const auto sliceBytes = bytesPerToken * cfg.blockSize;
+    const auto layers = spec.numHiddenLayers + cfg.mtpLayers;
+
+    // AscendStore submits each group separately, with offsets starting at zero.
+    NamespaceSlicePlan swa;
+    swa.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", 0);
+    swa.sliceLengths.assign(layers, sliceBytes);
+    auto appendGroup = [&](std::size_t firstLayer, std::size_t count) {
+        const auto group = firstGroup + swa.sources.size();
+        swa.sources.push_back(
+            {FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(group), 0),
+             firstLayer * sliceBytes, count * sliceBytes});
+    };
+    for (std::size_t i = 0; i < spec.numHiddenLayers; i += slots) { appendGroup(i, slots); }
+    if (cfg.mtpLayers > 0) { appendGroup(spec.numHiddenLayers, cfg.mtpLayers); }
+    plans.emplace_back(std::move(swa));
+}
+
+// DeepSeek-V4.1-Flash vLLM-Ascend v0.30.0 multi-group bulk layout (PP=1).
+// Mirrors vllm_ascend@v0.30.0 models/deepseek_v41/cache_config.py and pool_worker.py.
+void ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
+                    const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
+{
+    const std::uint32_t headDim = geom.headDim;
+    const bool isA5 = cfg.vllm.deviceType == AscendDeviceType::A5;
+    // Per-row / per-token byte sizes matching vllm_ascend/models/deepseek_v41/cache_config.py.
+    const std::uint64_t mlaPerRowBytes = isA5 ? (static_cast<std::uint64_t>(headDim / 2U) +
+                                                 static_cast<std::uint64_t>(headDim / 16U) * 2ULL)
+                                              : (static_cast<std::uint64_t>(headDim) * 2ULL);
+    const std::uint64_t idxKPerRowBytes = isA5 ? static_cast<std::uint64_t>(geom.indexHeadDim / 2U)
+                                               : static_cast<std::uint64_t>(geom.indexHeadDim);
+    const std::uint64_t idxScalePerRowBytes =
+        isA5 ? static_cast<std::uint64_t>(geom.indexHeadDim / 32U) : 2ULL;
+    const std::uint64_t idxFoldedSliceBytes =
+        static_cast<std::uint64_t>(cfg.blockSize / Dsv4GeometrySpec::kA5IndexFoldRows) *
+        kDsv4A5IndexFoldRowBytes;
+
+    std::vector<Dsv4KvSourceSpec> sortedSources = geom.kvSources;
+    std::sort(
+        sortedSources.begin(), sortedSources.end(),
+        [](const Dsv4KvSourceSpec& a, const Dsv4KvSourceSpec& b) { return a.layerId < b.layerId; });
+
+    // group0: Full-context MLA + Indexer owned ONLY by kvSources.
+    // pool_worker.py:613 sorts layer names lexicographically inside each physical layer:
+    //   ".indexer.k_cache" < ".indexer.k_cache_folded" (A5 L20) < ".long_kv_cache".
+    bool hasState = false;
+    NamespaceSlicePlan mlaGroup;
+    mlaGroup.namespaceName = FormatNamespaceName(cfg.baseKvns, "group0", 0);
+    for (const auto& src : sortedSources) {
+        if (src.compressRatio > 1U) { hasState = true; }
+        const std::uint64_t compressedRows =
+            static_cast<std::uint64_t>(cfg.blockSize / src.compressRatio);
+        mlaGroup.sliceLengths.push_back(idxKPerRowBytes * compressedRows);
+        mlaGroup.sliceLengths.push_back(idxScalePerRowBytes * compressedRows);
+        if (isA5 && src.hasFoldedCandidate) {
+            mlaGroup.sliceLengths.push_back(idxFoldedSliceBytes);
+        }
+        mlaGroup.sliceLengths.push_back(mlaPerRowBytes * compressedRows);
+    }
+    outPlans.emplace_back(std::move(mlaGroup));
+
+    if (cfg.vllm.swaBoundedReplay) { return; }
+    // Non-cacheable compressor state still occupies group 1 when present.
+    AppendVllmDsv4SwaLayout(spec, geom, cfg, hasState ? 2U : 1U, outPlans);
+}
+
+std::uint64_t ComputeSglangDsv4PageBytes(const SglangModelOptions& options, std::uint64_t slots,
+                                         bool isCompressed)
+{
+    const auto layout = options.kvLayout;
+    const auto backend = options.attentionBackend;
+    // Matches sglang@v0.5.23 kernels/ops/attention/dsv4/kv_layout.py::KVLayout.page_bytes
+    // and deepseek_v4_memory_pool.py (L174-235, L993-998, L1030-1037, L1229-1232, L2030):
+    // - trtllm backend uses DeepSeekV4UniformFP8KVPool (512 B/tok) exclusively and rejects all
+    //   packed V4 / V4.1 layouts.
+    // - flashmla / flashmla_mega use packed V4 / V4.1 layouts and reject
+    //   uniform_fp8; main SWA cache (isCompressed=false) is NEVER FP4 (always 528 B/tok for V4.1).
+    if (backend == SglangAttentionBackend::TRTLLM) { return AlignUp(slots * 512ULL, 512U); }
+    if (layout == SglangKvLayout::V4) { return AlignUp(slots * 584ULL, 576U); }
+    const bool interleaved = layout == SglangKvLayout::V41_NEW ||
+                             layout == SglangKvLayout::V41_FP4_NEW ||
+                             layout == SglangKvLayout::V41_FP8_NEW;
+    if (isCompressed && layout != SglangKvLayout::V41_FP8 &&
+        layout != SglangKvLayout::V41_FP8_NEW) {
+        return AlignUp(slots * 288ULL, interleaved ? 288U : 256U);
+    }
+    return AlignUp(slots * 528ULL, interleaved ? 528U : 512U);
+}
+
+// DeepSeek-V4.1-Flash SGLang Direct Linker multi-pool layout.
+// Mirrors sglang/srt/mem_cache/deepseek_v4_memory_pool.py, linker_pool_assembler.py, and
+// hybrid_pool_assembler.py (_dsv4_low_ratio_regions).
+void ExpandSglangDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
+                      const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
+{
+    // Group kvSources by distinct compressRatio in ascending order
+    // (collect_sources_by_ratio: ratio 1 -> [20] (1 layer), ratio 2 -> [2, 8, 14] (3 layers)).
+    std::vector<std::uint32_t> uniqueRatios;
+    for (const auto& src : geom.kvSources) {
+        if (std::find(uniqueRatios.begin(), uniqueRatios.end(), src.compressRatio) ==
+            uniqueRatios.end()) {
+            uniqueRatios.push_back(src.compressRatio);
+        }
+    }
+    std::sort(uniqueRatios.begin(), uniqueRatios.end());
+
+    // SGLang forces FP4 (68 B/compressed_slot for dim=128) for ratio 1/2 indexers.
+    const std::uint64_t fp4IdxPerSlot = static_cast<std::uint64_t>(geom.indexHeadDim / 2U) +
+                                        static_cast<std::uint64_t>(geom.indexHeadDim / 32U);
+
+    constexpr std::uint32_t kPpRank = 0U;
+    for (const std::uint32_t ratio : uniqueRatios) {
+        std::uint32_t sourceCount = 0;
+        for (const auto& src : geom.kvSources) {
+            if (src.compressRatio == ratio) { ++sourceCount; }
+        }
+
+        const std::uint64_t compressedSlots = static_cast<std::uint64_t>(cfg.blockSize / ratio);
+        const auto kvSliceBytes =
+            ComputeSglangDsv4PageBytes(cfg.sglang, compressedSlots, /*isCompressed=*/true);
+
+        const std::string poolPrefix = "deepseek_v4_c" + std::to_string(ratio);
+        NamespaceSlicePlan kvPlan;
+        kvPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, poolPrefix, kPpRank);
+        kvPlan.sliceLengths.assign(sourceCount, kvSliceBytes);
+        outPlans.emplace_back(std::move(kvPlan));
+
+        NamespaceSlicePlan idxPlan;
+        idxPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, poolPrefix + "_indexer", kPpRank);
+        idxPlan.sliceLengths.assign(sourceCount, compressedSlots * fp4IdxPerSlot);
+        outPlans.emplace_back(std::move(idxPlan));
+    }
+
+    // SWA pool: ALL num_hidden_layers target layers (40) + optional packed DSpark draft layers (3).
+    // Omitted completely when --enable-encoder-swa-bounded-replay
+    // (model.sglang.enable_encoder_swa_bounded_replay=true).
+    if (!cfg.sglang.enableEncoderSwaBoundedReplay) {
+        const auto swaSliceBytes =
+            ComputeSglangDsv4PageBytes(cfg.sglang, cfg.blockSize, /*isCompressed=*/false);
+
+        NamespaceSlicePlan swaPlan;
+        swaPlan.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", kPpRank);
+        swaPlan.sliceLengths.assign(spec.numHiddenLayers + cfg.mtpLayers, swaSliceBytes);
+        outPlans.emplace_back(std::move(swaPlan));
+    }
+}
+
+// GLM-5.3-Flash (glm5_next) vLLM-Ascend v0.30.0 hybrid KDA (Mamba) + NoPE DSA KPool bulk layout.
+// Mirrors vllm_ascend@v0.30.0 models/glm5next/{cache_config.py,attention.py,kda.py,kv_cache.py},
+// patch/platform/patch_mamba_config.py, worker/model_runner_v1.py, and pool_worker.py.
+Status ExpandVllmHybridKdaDsa(const ModelGeometrySpec& spec, const HybridKdaDsaGeometrySpec& geom,
+                              const KvModelConfig& cfg, std::vector<NamespaceSlicePlan>& outPlans)
+{
+    // The main tensor has no RoPE component. Packed formats add an FP32 scale per 128 values.
+    const auto rank = static_cast<std::uint64_t>(geom.dsa.kvLoraRank);
+    const bool isC8Packed =
+        cfg.kvCacheDtype != CacheDtype::BF16 && cfg.kvCacheDtype != CacheDtype::FP16;
+    const auto mainPerTok = isC8Packed ? rank + (rank / 128U) * 4ULL : rank * 2ULL;
+
+    // KDA Mamba conv_state dtype (kda.py:117,148 + model.py:879):
+    //   auto/bf16/bfloat16 -> 2 B (BF16); float32/fp32 -> 4 B (FP32).
+    const std::uint64_t convElemBytes =
+        cfg.vllm.mambaCacheDtype == MambaCacheDtype::FP32 ? 4ULL : 2ULL;
+
+    // KDA Mamba state per layer per TP rank (kda.py:112-165):
+    //   conv_state:      (3 * linear_num_heads * linear_head_dim / tp_size) * (K-1+num_spec) *
+    //   elemB recurrent_state: (linear_num_heads / tp_size) * linear_head_dim^2 * 4B (FP32)
+    const std::uint64_t localLinearHeads =
+        static_cast<std::uint64_t>(geom.linearNumHeads / cfg.tpSize);
+    const std::uint64_t localConvDim =
+        3ULL * localLinearHeads * static_cast<std::uint64_t>(geom.linearHeadDim);
+    const std::uint64_t convWidth =
+        static_cast<std::uint64_t>(geom.linearConvKernelDim - 1U + cfg.vllm.numSpeculativeTokens);
+    const std::uint64_t convSliceBytes = localConvDim * convWidth * convElemBytes;
+    const std::uint64_t recurrentSliceBytes = localLinearHeads *
+                                              static_cast<std::uint64_t>(geom.linearHeadDim) *
+                                              static_cast<std::uint64_t>(geom.linearHeadDim) * 4ULL;
+    const std::uint64_t mambaRawPageBytes = convSliceBytes + recurrentSliceBytes;
+
+    // patch_mamba_config.py:121-137 aligns block_size to lcm(128, index_kpool * 16) and ensures
+    // main MLA page covers mamba_raw_page_size; C8 further caps block_size to that exact cover.
+    const std::uint32_t alignmentTokens = geom.VllmBlockAlignment();
+    const std::uint64_t minTokens = (mambaRawPageBytes + mainPerTok - 1ULL) / mainPerTok;
+    const std::uint64_t minAlignedBlockSize =
+        ((minTokens + alignmentTokens - 1ULL) / alignmentTokens) * alignmentTokens;
+
+    if (isC8Packed && static_cast<std::uint64_t>(cfg.blockSize) != minAlignedBlockSize) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "vllm_ascend v0.30.0 hybrid_kda_dsa C8 sets effective model.block_size=" +
+                std::to_string(minAlignedBlockSize) + " for tp_size=" + std::to_string(cfg.tpSize) +
+                ", got " + std::to_string(cfg.blockSize));
+    }
+    if (!isC8Packed && cfg.blockSize < minAlignedBlockSize) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "vllm_ascend v0.30.0 hybrid_kda_dsa requires model.block_size >= " +
+                                 std::to_string(minAlignedBlockSize) +
+                                 " for tp_size=" + std::to_string(cfg.tpSize) + ", got " +
+                                 std::to_string(cfg.blockSize));
+    }
+
+    const std::uint64_t mainSliceBytes = mainPerTok * static_cast<std::uint64_t>(cfg.blockSize);
+    const std::uint64_t idxSliceBytes =
+        static_cast<std::uint64_t>(cfg.blockSize / geom.indexKpool) *
+        static_cast<std::uint64_t>(geom.dsa.indexHeadDim) * 2ULL;
+
+    constexpr std::uint32_t kPpRank = 0U;
+    auto formatGroupNs = [&](std::uint32_t groupId) {
+        return FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(groupId), kPpRank);
+    };
+
+    // group0: Full-history NoPE MLA + BF16 compressed KPool Indexer across all DSA layers + MTP.
+    // Verified lexicographical order inside each layer (pool_worker.py:1123):
+    //   ".self_attn.attn" < ".self_attn.indexer.k_cache".
+    const std::size_t totalDsaLayers = geom.fullAttnLayerIds.size() + cfg.mtpLayers;
+    NamespaceSlicePlan dsaGroup;
+    dsaGroup.namespaceName = formatGroupNs(0U);
+    for (std::size_t i = 0; i < totalDsaLayers; ++i) {
+        dsaGroup.sliceLengths.push_back(mainSliceBytes);
+        dsaGroup.sliceLengths.push_back(idxSliceBytes);
+    }
+    outPlans.emplace_back(std::move(dsaGroup));
+
+    // group1 (AscendIndexerKPoolTailSpec) has prefix_cacheable=False in vLLM-Ascend and is never
+    // stored/loaded in Mooncake, while still occupying group_id=1.
+
+    // Mamba KDA groups (group2..): linear layers are the complement of fullAttnLayerIds.
+    // Recover max consecutive linear run length and round-robin partition across groups.
+    // For GLM-5.3-Flash (34 KDA layers, max_run_length=3): group2=12L, group3=11L, group4=11L.
+    const std::unordered_set<std::uint32_t> fullAttnSet(geom.fullAttnLayerIds.begin(),
+                                                        geom.fullAttnLayerIds.end());
+    std::vector<std::uint32_t> sortedLinear;
+    sortedLinear.reserve(spec.numHiddenLayers);
+    for (std::uint32_t layer = 0; layer < spec.numHiddenLayers; ++layer) {
+        if (fullAttnSet.find(layer) == fullAttnSet.end()) { sortedLinear.push_back(layer); }
+    }
+    std::uint32_t maxRunLength = 1U;
+    std::uint32_t currentRun = 1U;
+    for (std::size_t i = 1; i < sortedLinear.size(); ++i) {
+        if (sortedLinear[i] == sortedLinear[i - 1] + 1U) {
+            ++currentRun;
+            if (currentRun > maxRunLength) { maxRunLength = currentRun; }
+        } else {
+            currentRun = 1U;
+        }
+    }
+
+    for (std::uint32_t offset = 0; offset < maxRunLength; ++offset) {
+        const std::size_t groupLayers = (sortedLinear.size() - 1U - offset) / maxRunLength + 1U;
+        NamespaceSlicePlan mambaGroup;
+        mambaGroup.namespaceName = formatGroupNs(2U + offset);
+        mambaGroup.sliceLengths.reserve(groupLayers * 2U);
+        for (std::size_t i = 0; i < groupLayers; ++i) {
+            mambaGroup.sliceLengths.push_back(convSliceBytes);
+            mambaGroup.sliceLengths.push_back(recurrentSliceBytes);
+        }
+        outPlans.emplace_back(std::move(mambaGroup));
+    }
+
+    return Status::OK();
+}
+
 Status ExpandVllmLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                         std::vector<NamespaceSlicePlan>& plans)
 {
-    const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry);
-    if (!dsa) {
-        return Status::Error(StatusCode::UNSUPPORTED, "Unsupported layout for model " + cfg.name);
+    if (const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry)) {
+        ExpandVllmDsa(spec, *dsa, cfg, plans);
+        return Status::OK();
     }
-    ExpandVllmDsa(spec, *dsa, cfg, plans);
-    return Status::OK();
+    if (const auto* dsv4 = std::get_if<Dsv4GeometrySpec>(&spec.geometry)) {
+        ExpandVllmDsv4(spec, *dsv4, cfg, plans);
+        return Status::OK();
+    }
+    return ExpandVllmHybridKdaDsa(spec, std::get<HybridKdaDsaGeometrySpec>(spec.geometry), cfg,
+                                  plans);
 }
 
 Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
                           std::vector<NamespaceSlicePlan>& plans)
 {
-    const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry);
-    if (!dsa) {
-        return Status::Error(StatusCode::UNSUPPORTED, "Unsupported layout for model " + cfg.name);
+    if (const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry)) {
+        ExpandSglangDsa(spec, *dsa, cfg, plans);
+    } else {
+        ExpandSglangDsv4(spec, std::get<Dsv4GeometrySpec>(spec.geometry), cfg, plans);
     }
-    ExpandSglangDsa(spec, *dsa, cfg, plans);
     // One warmup object in the base namespace is shared across PP ranks.
     plans.push_back({cfg.baseKvns, {kSglangWarmupObjectBytes}});
     return Status::OK();
@@ -277,16 +552,14 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
 }
 
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignment,
-                            std::size_t& valueSize, std::vector<std::uint32_t>* sliceOffsets)
+                            std::size_t& valueSize, std::vector<std::uint32_t>& sliceOffsets)
 {
     if (plan.namespaceName.empty() || plan.sliceLengths.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "namespace name and slice list must be non-empty");
     }
-    if (sliceOffsets != nullptr) {
-        sliceOffsets->clear();
-        sliceOffsets->reserve(plan.sliceLengths.size());
-    }
+    sliceOffsets.clear();
+    sliceOffsets.reserve(plan.sliceLengths.size());
     std::uint64_t offset = 0;
     for (std::size_t i = 0; i < plan.sliceLengths.size(); ++i) {
         const auto length = plan.sliceLengths[i];
@@ -295,9 +568,7 @@ Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignm
                                  "slice length out of 24-bit protocol limit (1..0xFFFFFF) in '" +
                                      plan.namespaceName + "'");
         }
-        if (sliceOffsets != nullptr) {
-            sliceOffsets->push_back(static_cast<std::uint32_t>(offset));
-        }
+        sliceOffsets.push_back(static_cast<std::uint32_t>(offset));
         offset += i + 1 == plan.sliceLengths.size() ? length : AlignUp(length, alignment);
         if (offset > kMaxProtocolOffset) {
             return Status::Error(

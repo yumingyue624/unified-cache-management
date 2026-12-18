@@ -170,6 +170,7 @@ private:
     // Creates the external view server during Init.
     ViewServerFactory viewServerFactory_;
     std::unique_ptr<KeyResolver> keyResolver_;
+    NamespaceMappings namespaceMappings_;
     // mutex_ protects background refresh state and resource/view caches.
     mutable std::mutex mutex_;
     // memoryMu_ serializes provider creation with business-memory register/bind/unregister.

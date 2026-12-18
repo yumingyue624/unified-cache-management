@@ -127,7 +127,8 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto layoutStatus = InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_);
+    auto layoutStatus =
+        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceMappings_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -207,6 +208,7 @@ Status KvClientImpl::Shutdown()
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
         offsetMaps_.clear();
+        namespaceMappings_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }
@@ -444,6 +446,14 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         resolvedKVBuffer.buffer = entry.buffer;
         resolvedKVBuffer.offset = entry.offset;
         if (!offsetMaps_.empty()) {
+            const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
+            if (mapping != namespaceMappings_.end()) {
+                status = mapping->second.Apply(resolvedKVBuffer);
+                if (!status.ok()) {
+                    taskId = kInvalidTaskId;
+                    return status;
+                }
+            }
             status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
                                         resolvedKVBuffer.buffer.region.size);
             if (!status.ok()) {
@@ -538,6 +548,18 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
                 auto it = sizes.find(key.gnsid);
                 valueSizes.push_back(it == sizes.end() ? 0 : it->second);
             }
+        }
+    }
+
+    // Query and delete share the physical key. Report the logical size to Mooncake.
+    if (!namespaceMappings_.empty()) {
+        auto& sizes = ctx->queryResult.valueSizes;
+        for (std::size_t i = 0; i < ctx->keys.size(); ++i) {
+            auto& key = ctx->keys[i];
+            const auto mapping = namespaceMappings_.find(key.gnsid);
+            if (mapping == namespaceMappings_.end()) { continue; }
+            key.gnsid = mapping->second.targetGnsid;
+            if (!sizes.empty()) { sizes[i] = mapping->second.sourceSize; }
         }
     }
 
