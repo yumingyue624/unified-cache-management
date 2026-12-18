@@ -240,6 +240,12 @@ client.namespace_value_sizes=default:4096
 
 启用偏移映射时，参照 [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) 填写与推理引擎一致的模型参数，将 `model.base_kvns` 设为 Mooncake 租户名。KVClient 初始化时自动计算各命名空间的容量。更换布局或对齐值后，请勿复用旧缓存。
 
+独立安装 SDK 后，可运行以下命令离线计算命名空间容量。工具读取推理引擎、模型和对齐参数，每行输出一条 `namespace:bytes`。计算前无需在客户端开启偏移映射。
+
+```bash
+"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"
+```
+
 ## 5. 启用 ExternalStore 并启动服务
 
 ### 5.1 配置环境变量并启动

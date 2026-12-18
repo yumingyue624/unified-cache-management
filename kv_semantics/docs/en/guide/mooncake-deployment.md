@@ -240,6 +240,12 @@ With mapping enabled, `client.offset_alignment` sets the alignment of each slice
 
 When enabling offset mapping, match the model settings in [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) to your engine configuration and set `model.base_kvns` to the Mooncake tenant name. KVClient computes namespace sizes at initialization. Do not reuse cached data after changing the layout or alignment.
 
+To calculate namespace sizes offline, run the following command after installing the standalone SDK. The tool reads the engine, model and alignment settings and prints one `namespace:bytes` line per namespace. It can run before you enable offset mapping on the client.
+
+```bash
+"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"
+```
+
 ## 5. Enabling ExternalStore and Starting the Service
 
 ### 5.1 Startup Environment
