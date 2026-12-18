@@ -24,6 +24,8 @@
 #include "kv_offset_map.h"
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <limits>
 #include <string>
@@ -634,6 +636,202 @@ TEST(KvOffsetMapTest, SglangPreservesPlanOrderAndUsesConfiguredAlignment)
         EXPECT_EQ(indexer.offsetMap.at(8448U).asuOffset, stride);
         EXPECT_EQ(indexer.valueSizeBytes, 77U * stride + 8448U);
     }
+}
+
+TEST(KvOffsetMapTest, ClientFileReaderKeepsRuntimeFieldsAndEngineFallback)
+{
+    const std::string path = "kv-offset-map-runtime.conf";
+    KvClientConfig config;
+    std::ofstream(path) << "  # comment\nclient.client_id = 42\ninference.engine = unknown\n"
+                        << "client.namespace_value_sizes = tenant:first : 512, , second:256,\n"
+                        << "client.offset_alignment=0\nwaitTimeoutMs=1000\n";
+    ASSERT_TRUE(KvClientConfig::LoadFromFile(path, config).ok());
+    EXPECT_EQ(config.clientId, "42");
+    EXPECT_EQ(config.keyResolution.engine, InferenceEngine::GENERIC);
+    EXPECT_EQ(config.namespaceValueSizes.at("tenant:first"), 512U);
+    EXPECT_EQ(config.namespaceValueSizes.at("second"), 256U);
+    EXPECT_EQ(config.offsetAlignmentBytes, 0);
+    EXPECT_EQ(config.timeoutMs, 1000U);
+    EXPECT_EQ(config.attrs.count("model.name"), 0U);
+
+    for (const auto* field :
+         {"client.offset_alignment=-1", "client.offset_alignment=512x",
+          "client.offset_alignment=4294967296",
+          "client.namespace_value_sizes=a:0", "client.namespace_value_sizes=a:512,a:1024"}) {
+        std::ofstream(path) << field << "\n";
+        EXPECT_EQ(KvClientConfig::LoadFromFile(path, config).code, StatusCode::INVALID_ARGUMENT)
+            << field;
+    }
+    std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, RejectsInvalidFinalAttributesDuringLayoutInitialization)
+{
+    const std::string path = "kv-offset-map-config-test.conf";
+    KvClientConfig cfg;
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    for (const auto* fields :
+         {"model.block_size=128\n",
+          "model.name=glm-5.2\nmodel.block_size=128\nmodel.block_size=bad\n",
+          "model.name=glm-5.2\nmodel.sglang.attention_backend=flashmla\n",
+          "model.name=glm-5.2\nmodel.pp_size=2\n", "model.name=glm-5.2\nmodel.unknown=1\n"}) {
+        std::ofstream(path) << "inference.engine=vllm_ascend\n" << fields;
+        ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
+        EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps).code,
+                  StatusCode::INVALID_ARGUMENT)
+            << fields;
+        EXPECT_TRUE(maps.empty());
+    }
+    std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, InitializesMapsFromFinalAttributesRegardlessOfFieldOrder)
+{
+    const std::string path = "kv-offset-map-attrs.conf";
+    std::ofstream(path) << "model.name=glm-5.2\nmodel.block_size=bad\nmodel.block_size=128\n"
+                        << "model.base_kvns=tenant-a\nmodel.kv_cache_dtype=c8\n"
+                        << "model.indexer_kv_dtype=int8\nmodel.use_layerwise=true\n"
+                        << "model.pp_layer_counts=40,38\nmodel.pp_size=2\nmodel.mtp_layers=1\n"
+                        << "inference.engine=vllm_ascend\n";
+    KvClientConfig cfg;
+    auto status = KvClientConfig::LoadFromFile(path, cfg);
+    std::remove(path.c_str());
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_EQ(cfg.attrs.at("model.block_size"), "128");
+    EXPECT_EQ(cfg.attrs.at("model.pp_layer_counts"), "40,38");
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    status = InitModelOffsetMaps(cfg, sizes, maps);
+    ASSERT_TRUE(status.ok()) << status.message;
+    EXPECT_FALSE(maps.empty());
+}
+
+TEST(KvOffsetMapTest, ModelLayoutAloneDeterminesNamespaceSizes)
+{
+    const std::string path = "kv-offset-map-warmup.conf";
+    KvClientConfig cfg;
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    {
+        std::ofstream file(path);
+        file << "inference.engine=sglang\nclient.namespace_value_sizes=tenant-a:8192,extra:512\n"
+             << "model.name=glm-5.2\nmodel.base_kvns=tenant-a\nmodel.block_size=64\n"
+             << "model.kv_cache_dtype=fp8_e4m3\nmodel.indexer_kv_dtype=fp8_e4m3\n";
+    }
+    ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
+    ASSERT_TRUE(InitModelOffsetMaps(cfg, sizes, maps).ok());
+    EXPECT_EQ(sizes.count(HashNamespace("extra")), 0U);
+    EXPECT_EQ(sizes.at(HashNamespace("tenant-a")), 4096U);
+    EXPECT_EQ(sizes.at(HashNamespace("tenant-a_k_pp0")), 3274752U);
+    EXPECT_EQ(sizes.at(HashNamespace("tenant-a_indexer_pp0")), 678656U);
+
+    std::remove(path.c_str());
+}
+
+TEST(KvOffsetMapTest, HotPathValidatesWarmupAndOutOfOrderModelSlices)
+{
+    KvClientConfig clientCfg;
+    clientCfg.keyResolution.engine = InferenceEngine::SGLANG;
+    clientCfg.offsetAlignmentBytes = kTestOffsetAlignment;
+    clientCfg.attrs = {
+        {"model.name",                     "glm-5.2" },
+        {"model.base_kvns",                "tenant-a"},
+        {"model.block_size",               "64"      },
+        {"model.kv_cache_dtype",           "fp8_e4m3"},
+        {"model.indexer_kv_dtype",         "fp8_e4m3"},
+        {"model.sglang.attention_backend", "flashmla"}
+    };
+
+    std::unordered_map<std::uint32_t, std::size_t> valueSizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
+    ASSERT_TRUE(InitModelOffsetMaps(clientCfg, valueSizes, offsetMaps).ok());
+    const std::uint32_t warmupGnsid = HashNamespace("tenant-a");
+    ASSERT_EQ(valueSizes.count(warmupGnsid), 1U);
+    EXPECT_EQ(valueSizes.at(warmupGnsid), 4096U);
+
+    const auto main = HashNamespace("tenant-a_k_pp0");
+    const auto indexer = HashNamespace("tenant-a_indexer_pp0");
+    OffsetMapAligner aligner{offsetMaps};
+    std::uint32_t offset = 650496U;
+    ASSERT_TRUE(aligner.AlignEntry(indexer, offset, 8448U).ok());
+    EXPECT_EQ(offset, 670208U);
+    offset = 8448U;
+    ASSERT_TRUE(aligner.AlignEntry(indexer, offset, 8448U).ok());
+    EXPECT_EQ(offset, 8704U);
+    offset = 41984U;
+    ASSERT_TRUE(aligner.AlignEntry(main, offset, 41984U).ok());
+    EXPECT_EQ(offset, 41984U);
+    offset = 0;
+    ASSERT_TRUE(aligner.AlignEntry(warmupGnsid, offset, 4096U).ok());
+    EXPECT_EQ(offset, 0U);
+    EXPECT_EQ(aligner.AlignEntry(main, offset, 40960U).code, StatusCode::INVALID_ARGUMENT);
+    offset = 512U;
+    EXPECT_EQ(aligner.AlignEntry(warmupGnsid, offset, 4096U).code, StatusCode::INVALID_ARGUMENT);
+    offset = 0;
+    for (auto length : {2048U, 8192U}) {
+        EXPECT_EQ(aligner.AlignEntry(warmupGnsid, offset, length).code,
+                  StatusCode::INVALID_ARGUMENT);
+    }
+    EXPECT_EQ(aligner.AlignEntry(HashNamespace("unknown-ns"), offset, 512U).code,
+              StatusCode::INVALID_ARGUMENT);
+}
+
+TEST(KvOffsetMapTest, AcceptsZeroAlignmentWithModel)
+{
+    KvClientConfig cfg;
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    cfg.keyResolution.engine = InferenceEngine::VLLM_ASCEND;
+    cfg.attrs = {
+        {"model.name",           "glm-5.2" },
+        {"model.base_kvns",      "tenant-a"},
+        {"model.block_size",     "128"     },
+        {"model.kv_cache_dtype", "bf16"    }
+    };
+    cfg.offsetAlignmentBytes = 0;
+    ASSERT_TRUE(InitModelOffsetMaps(cfg, sizes, maps).ok());
+}
+
+TEST(KvOffsetMapTest, InitWithoutModelKeepsManualNamespaceSizes)
+{
+    KvClientConfig cfg;
+    cfg.keyResolution.engine = InferenceEngine::SGLANG;
+    const auto gnsid = HashNamespace("legacy");
+    cfg.namespaceValueSizes.emplace("legacy", 8192);
+    std::unordered_map<std::uint32_t, std::size_t> sizes;
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    ASSERT_TRUE(InitModelOffsetMaps(cfg, sizes, maps).ok());
+    EXPECT_TRUE(maps.empty());
+    ASSERT_EQ(sizes.size(), 1U);
+    EXPECT_EQ(sizes.at(gnsid), 8192U);
+}
+
+TEST(KvOffsetMapTest, FirstLookupAcceptsBothGnsidExtremes)
+{
+    for (const auto gnsid : {std::uint32_t{0}, std::numeric_limits<std::uint32_t>::max()}) {
+        std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+        maps[gnsid].offsetMap.emplace(0, OffsetMapEntry{0, 512});
+        OffsetMapAligner aligner{maps};
+        std::uint32_t offset = 0;
+        EXPECT_TRUE(aligner.AlignEntry(gnsid, offset, 512).ok()) << gnsid;
+    }
+}
+
+TEST(KvOffsetMapTest, IdentityLayoutStillValidatesSliceBoundaries)
+{
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
+    ASSERT_TRUE(
+        ComputeKvOffsetMaps(InferenceEngine::SGLANG, MakeGlm52SglangConfig(), 0, maps)
+            .ok());
+    const auto gnsid = HashNamespace("tenant-a_indexer_pp0");
+    OffsetMapAligner aligner{maps};
+    std::uint32_t offset = 8448U;
+    EXPECT_TRUE(aligner.AlignEntry(gnsid, offset, 8448U).ok());
+    EXPECT_EQ(offset, 8448U);
+    EXPECT_EQ(aligner.AlignEntry(gnsid, offset, 256).code, StatusCode::INVALID_ARGUMENT);
+    offset = 512;
+    EXPECT_EQ(aligner.AlignEntry(gnsid, offset, 512).code, StatusCode::INVALID_ARGUMENT);
 }
 
 }  // namespace

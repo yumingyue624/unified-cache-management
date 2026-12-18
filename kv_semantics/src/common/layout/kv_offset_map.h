@@ -51,4 +51,17 @@ Status ComputeKvOffsetMaps(
     InferenceEngine engine, const KvModelConfig& modelConfig, std::uint32_t offsetAlignmentBytes,
     std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid);
 
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps);
+
+// Caches the last namespace lookup for consecutive entries in the same batch.
+struct OffsetMapAligner {
+    const std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps;
+    std::int64_t lastGnsid{-1};
+    const NamespaceOffsetMap* activeMap{nullptr};
+
+    Status AlignEntry(std::uint32_t gnsid, std::uint32_t& offset, std::uint64_t length);
+};
+
 }  // namespace kv

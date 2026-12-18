@@ -80,4 +80,62 @@ Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelCon
     return BuildOffsetMaps(plans, offsetAlignmentBytes, offsetMapsByGnsid);
 }
 
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps)
+{
+    valueSizesByGnsid.clear();
+    outOffsetMaps.clear();
+    KvModelConfig model;
+    auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
+    if (!status.ok()) { return status; }
+    if (!model.Enabled()) {
+        for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
+            auto [it, inserted] = valueSizesByGnsid.emplace(HashNamespace(namespaceName), bytes);
+            if (!inserted && it->second != bytes) {
+                return Status::Error(
+                    StatusCode::INVALID_ARGUMENT,
+                    "namespace hash collision with conflicting sizes: " + namespaceName);
+            }
+        }
+        return Status::OK();
+    }
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
+                                 outOffsetMaps);
+    if (!status.ok()) { return status; }
+    for (const auto& [gnsid, nsMap] : outOffsetMaps) {
+        valueSizesByGnsid.emplace(gnsid, nsMap.valueSizeBytes);
+    }
+    return Status::OK();
+}
+
+Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
+                                    std::uint64_t length)
+{
+    if (gnsid != lastGnsid) {
+        const auto nsIt = offsetMaps.find(gnsid);
+        if (nsIt == offsetMaps.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "offset map not configured for gnsid=" + std::to_string(gnsid));
+        }
+        lastGnsid = gnsid;
+        activeMap = &nsIt->second;
+    }
+
+    const auto offIt = activeMap->offsetMap.find(offset);
+    if (offIt == activeMap->offsetMap.end()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "raw offset not found in offset map: offset=" +
+                                 std::to_string(offset) + " gnsid=" + std::to_string(gnsid));
+    }
+    if (length != offIt->second.expectedLength) {
+        return Status::Error(
+            StatusCode::INVALID_ARGUMENT,
+            "slice length mismatch with offset map: length=" + std::to_string(length) +
+                " expected=" + std::to_string(offIt->second.expectedLength));
+    }
+    offset = offIt->second.asuOffset;
+    return Status::OK();
+}
+
 }  // namespace kv
