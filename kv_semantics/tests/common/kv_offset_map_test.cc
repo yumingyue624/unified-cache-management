@@ -644,7 +644,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
             for (std::uint32_t i = 0; i < count; ++i) {
                 auto part = entry;
                 part.offset = i * sliceBytes;
-                ASSERT_TRUE(mapping.Apply(part).ok());
+                ASSERT_TRUE(mapping.RemapGnsidAndOffset(part).ok());
                 EXPECT_EQ(part.key.gnsid, target);
                 const auto index = (group - 2) * 4 + i;
                 EXPECT_EQ(part.offset, index * sliceBytes);
@@ -652,9 +652,9 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
                 EXPECT_EQ(part.offset, index * stride);
             }
             entry.offset = count * sliceBytes;
-            EXPECT_EQ(mapping.Apply(entry).code, StatusCode::INVALID_ARGUMENT);
+            EXPECT_EQ(mapping.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
             entry.offset -= 1;
-            EXPECT_EQ(mapping.Apply(entry).code, StatusCode::INVALID_ARGUMENT);
+            EXPECT_EQ(mapping.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
         }
     }
 

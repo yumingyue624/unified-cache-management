@@ -47,7 +47,7 @@ std::uint32_t HashNamespace(std::string_view kvns)
     return XXH32(kvns.data(), kvns.size(), HASH_SEED_VALUE);
 }
 
-Status NamespaceMapping::Apply(ResolvedKVBuffer& entry) const
+Status NamespaceMapping::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
 {
     // A valid slice in the next group must not mask an out-of-bounds source offset.
     if (entry.offset > sourceSize || entry.buffer.region.size > sourceSize - entry.offset) {
