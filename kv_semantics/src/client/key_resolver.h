@@ -55,7 +55,7 @@ struct NamespaceMapping {
     std::uint32_t baseOffset;
     std::uint32_t sourceSize;
 
-    Status Apply(ResolvedKVBuffer& entry) const;
+    Status RemapGnsidAndOffset(ResolvedKVBuffer& entry) const;
 };
 
 using NamespaceMappings = std::unordered_map<std::uint32_t, NamespaceMapping>;
