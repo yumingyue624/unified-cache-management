@@ -448,7 +448,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         if (!offsetMaps_.empty()) {
             const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
             if (mapping != namespaceMappings_.end()) {
-                status = mapping->second.Apply(resolvedKVBuffer);
+                status = mapping->second.RemapGnsidAndOffset(resolvedKVBuffer);
                 if (!status.ok()) {
                     taskId = kInvalidTaskId;
                     return status;
