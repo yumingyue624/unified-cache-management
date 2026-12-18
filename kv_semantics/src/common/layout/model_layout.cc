@@ -521,8 +521,10 @@ Status ExpandVllmLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
         ExpandVllmDsv4(spec, *dsv4, cfg, plans);
         return Status::OK();
     }
-    return ExpandVllmHybridKdaDsa(spec, std::get<HybridKdaDsaGeometrySpec>(spec.geometry), cfg,
-                                  plans);
+    if (const auto* hybrid = std::get_if<HybridKdaDsaGeometrySpec>(&spec.geometry)) {
+        return ExpandVllmHybridKdaDsa(spec, *hybrid, cfg, plans);
+    }
+    return Status::Error(StatusCode::UNSUPPORTED, "Unsupported vLLM layout for model " + cfg.name);
 }
 
 Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cfg,
@@ -530,8 +532,11 @@ Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cf
 {
     if (const auto* dsa = std::get_if<DsaGeometrySpec>(&spec.geometry)) {
         ExpandSglangDsa(spec, *dsa, cfg, plans);
+    } else if (const auto* dsv4 = std::get_if<Dsv4GeometrySpec>(&spec.geometry)) {
+        ExpandSglangDsv4(spec, *dsv4, cfg, plans);
     } else {
-        ExpandSglangDsv4(spec, std::get<Dsv4GeometrySpec>(spec.geometry), cfg, plans);
+        return Status::Error(StatusCode::UNSUPPORTED,
+                             "Unsupported SGLang layout for model " + cfg.name);
     }
     // One warmup object in the base namespace is shared across PP ranks.
     plans.push_back({cfg.baseKvns, {kSglangWarmupObjectBytes}});
