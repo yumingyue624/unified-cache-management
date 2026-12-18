@@ -31,6 +31,7 @@
 #include <utility>
 #include "device.h"
 #include "kv_metrics/metrics.h"
+#include "kv_offset_map.h"
 #include "kv_types.h"
 #include "logger.h"
 #include "parser_common.h"
@@ -126,15 +127,9 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    valueSizesByGnsid_.clear();
-    for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
-        auto [it, inserted] = valueSizesByGnsid_.emplace(HashNamespace(namespaceName), bytes);
-        if (!inserted && it->second != bytes) {
-            return Status::Error(
-                StatusCode::INVALID_ARGUMENT,
-                "namespace hash collision with conflicting sizes: " + namespaceName);
-        }
-    }
+    auto layoutStatus =
+        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceMappings_);
+    if (!layoutStatus.ok()) { return layoutStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
@@ -212,6 +207,7 @@ Status KvClientImpl::Shutdown()
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
+        offsetMaps_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }
@@ -438,6 +434,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
     ctx->prerequisite = options.prerequisite;
     ctx->viewSnapshot = snapshot;
     ctx->entries.reserve(entries.size());
+    OffsetMapAligner aligner{offsetMaps_};
     for (const auto& entry : entries) {
         ResolvedKVBuffer resolvedKVBuffer;
         auto status = keyResolver_->Resolve(entry.key, options.kvns, resolvedKVBuffer.key);
@@ -447,6 +444,22 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         }
         resolvedKVBuffer.buffer = entry.buffer;
         resolvedKVBuffer.offset = entry.offset;
+        if (!offsetMaps_.empty()) {
+            const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
+            if (mapping != namespaceMappings_.end()) {
+                status = mapping->second.Apply(resolvedKVBuffer);
+                if (!status.ok()) {
+                    taskId = kInvalidTaskId;
+                    return status;
+                }
+            }
+            status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
+                                        resolvedKVBuffer.buffer.region.size);
+            if (!status.ok()) {
+                taskId = kInvalidTaskId;
+                return status;
+            }
+        }
         ctx->entries.push_back(std::move(resolvedKVBuffer));
     }
     {
@@ -534,6 +547,18 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
                 auto it = sizes.find(key.gnsid);
                 valueSizes.push_back(it == sizes.end() ? 0 : it->second);
             }
+        }
+    }
+
+    // Query and delete share the physical key. Report the logical size to Mooncake.
+    if (!namespaceMappings_.empty()) {
+        auto& sizes = ctx->queryResult.valueSizes;
+        for (std::size_t i = 0; i < ctx->keys.size(); ++i) {
+            auto& key = ctx->keys[i];
+            const auto mapping = namespaceMappings_.find(key.gnsid);
+            if (mapping == namespaceMappings_.end()) { continue; }
+            key.gnsid = mapping->second.targetGnsid;
+            if (!sizes.empty()) { sizes[i] = mapping->second.sourceSize; }
         }
     }
 
