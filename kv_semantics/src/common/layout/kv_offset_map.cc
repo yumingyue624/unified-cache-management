@@ -61,6 +61,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
             rawOffset += length;
         }
 
+        entryMap.logicalSizeBytes = rawOffset;
         built.emplace(gnsid, std::move(entryMap));
     }
 
