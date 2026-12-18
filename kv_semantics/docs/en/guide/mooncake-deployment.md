@@ -240,10 +240,6 @@ With mapping enabled, `client.offset_alignment` sets the alignment of each slice
 
 For GLM-5.2 and GLM-5.3, match the model settings in [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) to your engine configuration and set `model.base_kvns` to the Mooncake tenant name. KVClient computes namespace sizes at initialization. Do not reuse cached data after changing the layout or alignment.
 
-With vLLM-Ascend v0.30.0, GLM-5.2 and GLM-5.3 use SFA caches. BF16 and FP16 transfers keep NoPE and RoPE separate even when the block size increases.
-
-Set `model.block_size` to the effective runtime block size. In this version, enabling prefix caching or chunked prefill sets the block size to 128. Use `model.block_size=128` even if the launch argument specifies 256 or 384. A mismatch can cause writes to fail with `INVALID_PARAMS`.
-
 ## 5. Enabling ExternalStore and Starting the Service
 
 ### 5.1 Startup Environment

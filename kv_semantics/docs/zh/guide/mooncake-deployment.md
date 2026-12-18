@@ -240,10 +240,6 @@ client.namespace_value_sizes=default:4096
 
 使用 GLM-5.2 或 GLM-5.3 时，参照 [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) 填写与推理引擎一致的模型参数，将 `model.base_kvns` 设为 Mooncake 租户名。KVClient 初始化时自动计算各命名空间的容量。更换布局或对齐值后，请勿复用旧缓存。
 
-vLLM-Ascend v0.30.0 的 GLM-5.2 和 GLM-5.3 使用 SFA 缓存。BF16 和 FP16 的 NoPE 与 RoPE 分别传输。增大 `block_size` 不会使这两个张量合并。
-
-请按引擎运行时的实际块大小设置 `model.block_size`。在上述版本中，启用前缀缓存或分块预填充时，引擎会将块大小设为 128。即使启动参数指定 256 或 384，此时也应配置 `model.block_size=128`，否则写入可能返回 `INVALID_PARAMS`。
-
 ## 5. 启用 ExternalStore 并启动服务
 
 ### 5.1 配置环境变量并启动
