@@ -35,10 +35,18 @@ namespace kv {
 // The wire protocol reserves 24 bits for each slice length.
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 
+// Source ranges are expressed in bytes before offset alignment.
+struct NamespaceSource {
+    std::string namespaceName;
+    std::uint64_t baseOffset;
+    std::uint64_t sourceSize;
+};
+
 struct NamespaceSlicePlan {
     std::string namespaceName;
     // Slice lengths in bytes, ordered by raw offset before ASU alignment.
     std::vector<std::uint64_t> sliceLengths;
+    std::vector<NamespaceSource> sources{};
 };
 
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
@@ -46,7 +54,6 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
 
 // Aligns each slice start and returns the byte size without trailing padding.
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignment,
-                            std::size_t& valueSize,
-                            std::vector<std::uint32_t>* sliceOffsets = nullptr);
+                            std::size_t& valueSize, std::vector<std::uint32_t>& sliceOffsets);
 
 }  // namespace kv

@@ -76,6 +76,7 @@ enum class SglangAttentionBackend {
 };
 
 struct VllmModelOptions {
+    bool swaBoundedReplay{false};
     AscendDeviceType deviceType{AscendDeviceType::A5};
     // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};
@@ -136,6 +137,8 @@ struct HybridKdaDsaGeometrySpec {
     std::uint32_t linearHeadDim{0};
     std::uint32_t linearConvKernelDim{0};
     std::vector<std::uint32_t> fullAttnLayerIds;
+
+    std::uint32_t VllmBlockAlignment() const;
 };
 
 // Compressed KV source layer descriptor for DeepSeek-V4 models.

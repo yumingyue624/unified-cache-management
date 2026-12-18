@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include "kv_types.h"
 
 namespace kv {
@@ -48,6 +49,16 @@ struct ResolvedKVBuffer {
     std::uint32_t offset{0};
     std::optional<std::uint32_t> mrKey;
 };
+
+struct NamespaceMapping {
+    std::uint32_t targetGnsid;
+    std::uint32_t baseOffset;
+    std::uint32_t sourceSize;
+
+    Status Apply(ResolvedKVBuffer& entry) const;
+};
+
+using NamespaceMappings = std::unordered_map<std::uint32_t, NamespaceMapping>;
 
 // Resolves namespace and storage identity before routing. Input buffers and offsets
 // remain unchanged. Implementations must be deterministic and thread-safe.
