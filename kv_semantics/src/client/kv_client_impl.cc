@@ -127,8 +127,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto layoutStatus =
-        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceMappings_);
+    auto layoutStatus = InitModelLayout(config, namespaceLayout_, offsetMaps_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -206,9 +205,8 @@ Status KvClientImpl::Shutdown()
         snapshot = std::move(snapshot_);
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
-        valueSizesByGnsid_.clear();
+        namespaceLayout_ = {};
         offsetMaps_.clear();
-        namespaceMappings_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }
@@ -445,15 +443,12 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
         }
         resolvedKVBuffer.buffer = entry.buffer;
         resolvedKVBuffer.offset = entry.offset;
+        status = namespaceLayout_.RemapGnsidAndOffset(resolvedKVBuffer);
+        if (!status.ok()) {
+            taskId = kInvalidTaskId;
+            return status;
+        }
         if (!offsetMaps_.empty()) {
-            const auto mapping = namespaceMappings_.find(resolvedKVBuffer.key.gnsid);
-            if (mapping != namespaceMappings_.end()) {
-                status = mapping->second.RemapGnsidAndOffset(resolvedKVBuffer);
-                if (!status.ok()) {
-                    taskId = kInvalidTaskId;
-                    return status;
-                }
-            }
             status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
                                         resolvedKVBuffer.buffer.region.size);
             if (!status.ok()) {
@@ -540,7 +535,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
     if (opType == AsuOpType::QUERY) {
         ctx->queryResult.exists.assign(keys.size(), 0);
         std::lock_guard<std::mutex> lock{mutex_};
-        const auto& sizes = valueSizesByGnsid_;
+        const auto& sizes = namespaceLayout_.valueSizesByGnsid;
         if (!sizes.empty()) {
             auto& valueSizes = ctx->queryResult.valueSizes;
             valueSizes.reserve(keys.size());
@@ -551,17 +546,8 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
         }
     }
 
-    // Query and delete share the physical key. Report the logical size to Mooncake.
-    if (!namespaceMappings_.empty()) {
-        auto& sizes = ctx->queryResult.valueSizes;
-        for (std::size_t i = 0; i < ctx->keys.size(); ++i) {
-            auto& key = ctx->keys[i];
-            const auto mapping = namespaceMappings_.find(key.gnsid);
-            if (mapping == namespaceMappings_.end()) { continue; }
-            key.gnsid = mapping->second.targetGnsid;
-            if (!sizes.empty()) { sizes[i] = mapping->second.sourceSize; }
-        }
-    }
+    // Look up logical sizes before routing query/delete to shared storage.
+    namespaceLayout_.RemapKeys(ctx->keys);
 
     auto status = taskManager_.Submit(std::move(ctx), taskId);
     if (!status.ok()) { return status; }

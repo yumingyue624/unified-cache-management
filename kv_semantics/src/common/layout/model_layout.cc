@@ -24,6 +24,7 @@
 #include "model_layout.h"
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -554,6 +555,41 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
     if (!status.ok()) { return status; }
     return engine == InferenceEngine::VLLM_ASCEND ? ExpandVllmLayout(*spec, modelConfig, plans)
                                                   : ExpandSglangLayout(*spec, modelConfig, plans);
+}
+
+Status BuildNamespaceMappings(const std::vector<NamespaceSlicePlan>& plans, NamespaceLayout& layout)
+{
+    if (plans.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "slice plan list cannot be empty");
+    }
+
+    NamespaceLayout built;
+    auto& sizes = built.valueSizesByGnsid;
+    for (const auto& plan : plans) {
+        const auto target = HashNamespace(plan.namespaceName);
+        const auto bytes =
+            std::accumulate(plan.sliceLengths.begin(), plan.sliceLengths.end(), std::uint64_t{0});
+        if (bytes > kMaxProtocolOffset) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "logical size exceeds protocol limit: " + plan.namespaceName);
+        }
+        if (!sizes.emplace(target, bytes).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "gnsid collision or duplicate namespace: " + plan.namespaceName);
+        }
+        for (const auto& source : plan.sources) {
+            const auto id = HashNamespace(source.namespaceName);
+            if (!sizes.emplace(id, source.sourceSize).second) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "conflicting source namespace: " + source.namespaceName);
+            }
+            built.sources.emplace(
+                id, NamespaceLayout::Mapping{target, static_cast<std::uint32_t>(source.baseOffset),
+                                             static_cast<std::uint32_t>(source.sourceSize)});
+        }
+    }
+    layout = std::move(built);
+    return Status::OK();
 }
 
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::size_t& valueSize,
