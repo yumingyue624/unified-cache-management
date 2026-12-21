@@ -170,7 +170,6 @@ private:
     // Creates the external view server during Init.
     ViewServerFactory viewServerFactory_;
     std::unique_ptr<KeyResolver> keyResolver_;
-    NamespaceMappings namespaceMappings_;
     // mutex_ protects background refresh state and resource/view caches.
     mutable std::mutex mutex_;
     // memoryMu_ serializes provider creation with business-memory register/bind/unregister.
@@ -181,7 +180,7 @@ private:
     bool refreshInProgress_{false};
     // Last accepted initialization config.
     KvClientConfig config_;
-    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid_;
+    NamespaceLayout namespaceLayout_;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps_;
     // Source for dynamic global views; may be backed by viewServiceAddrs.
     std::shared_ptr<ViewServer> viewServer_;

@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 #include "kv_types.h"
 
 namespace kv {
@@ -50,15 +51,19 @@ struct ResolvedKVBuffer {
     std::optional<std::uint32_t> mrKey;
 };
 
-struct NamespaceMapping {
-    std::uint32_t targetGnsid;
-    std::uint32_t baseOffset;
-    std::uint32_t sourceSize;
+// Source offsets and query sizes are logical bytes, independent of ASU alignment.
+struct NamespaceLayout {
+    struct Mapping {
+        std::uint32_t targetGnsid;
+        std::uint32_t baseOffset;
+        std::uint32_t sourceSize;
+    };
+    std::unordered_map<std::uint32_t, Mapping> sources;
+    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid;
 
     Status RemapGnsidAndOffset(ResolvedKVBuffer& entry) const;
+    void RemapKeys(std::vector<ResolvedCacheKey>& keys) const;
 };
-
-using NamespaceMappings = std::unordered_map<std::uint32_t, NamespaceMapping>;
 
 // Resolves namespace and storage identity before routing. Input buffers and offsets
 // remain unchanged. Implementations must be deterministic and thread-safe.
