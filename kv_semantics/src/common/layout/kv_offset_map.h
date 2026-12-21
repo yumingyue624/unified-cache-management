@@ -49,14 +49,14 @@ struct NamespaceOffsetMap {
 };
 
 // Builds one offset map per namespace, keyed by GNSID.
-Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
-                           NamespaceLayout& layout);
+Status ComputeKvOffsetMaps(
+    InferenceEngine engine, const KvModelConfig& modelConfig, const ModelGeometrySpec& spec,
+    std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid);
 
-Status InitModelOffsetMaps(const KvClientConfig& config,
-                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
-                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
-                           NamespaceLayout& layout);
+Status InitModelLayout(const KvClientConfig& config,
+                       std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                       std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                       NamespaceLayout& layout);
 
 // Caches the last namespace lookup for consecutive entries in the same batch.
 struct OffsetMapAligner {

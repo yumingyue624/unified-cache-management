@@ -67,8 +67,11 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
     kv::KvModelConfig model;
     auto status = kv::BuildModelConfigFromAttrs(config.attrs, engine, model);
     if (!status.ok()) { return status; }
+    const kv::ModelGeometrySpec* spec = nullptr;
+    status = kv::ResolveModelSpec(engine, model, spec);
+    if (!status.ok()) { return status; }
     std::vector<kv::NamespaceSlicePlan> plans;
-    status = kv::ComputeModelLayout(engine, model, plans);
+    status = kv::ComputeModelLayout(engine, model, *spec, plans);
     if (!status.ok()) { return status; }
     std::unordered_set<std::uint32_t> emitted;
     for (const auto& plan : plans) {
