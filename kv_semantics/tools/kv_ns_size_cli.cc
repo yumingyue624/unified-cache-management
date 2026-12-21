@@ -32,7 +32,6 @@
 #include "model_layout.h"
 #include "model_spec.h"
 #include "parser_common.h"
-#include "utils/config_utils.h"
 
 namespace {
 

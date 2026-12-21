@@ -35,7 +35,7 @@
 #include "key_resolver.h"
 #include "kv_types.h"
 #include "model_spec.h"
-#include "utils/config_utils.h"
+#include "parser_common.h"
 
 namespace kv::test {
 namespace {
