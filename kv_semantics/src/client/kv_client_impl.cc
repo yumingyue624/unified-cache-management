@@ -448,13 +448,11 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<KVBuffer>& 
             taskId = kInvalidTaskId;
             return status;
         }
-        if (!offsetMaps_.empty()) {
-            status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
-                                        resolvedKVBuffer.buffer.region.size);
-            if (!status.ok()) {
-                taskId = kInvalidTaskId;
-                return status;
-            }
+        status = aligner.AlignEntry(resolvedKVBuffer.key.gnsid, resolvedKVBuffer.offset,
+                                    resolvedKVBuffer.buffer.region.size);
+        if (!status.ok()) {
+            taskId = kInvalidTaskId;
+            return status;
         }
         ctx->entries.push_back(std::move(resolvedKVBuffer));
     }
