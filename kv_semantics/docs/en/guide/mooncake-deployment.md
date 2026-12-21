@@ -223,21 +223,30 @@ EOF
 | `view.config_path`, `transport.asu_ids`, `asu_info.<id>` | Configures ASU membership and endpoints; node IDs must match between the client and view files. The `FAKE` example uses ID `1` and a placeholder TCP endpoint to construct its view, while Mooncake's own configuration still governs Mooncake's transport protocol. |
 | `transport.device_id` | Local ACL logical device ID (providers such as `AICPU` and `FAKE` prefer the device already bound to the calling thread and fall back to this value when unbound). On multi-NPU nodes, bind each worker to its local NPU before initializing its Mooncake client. |
 | `transport.fake_backend.*` | Used only by the `FAKE` provider (fields must carry the `transport.` prefix when loaded directly by the SDK). With `complete_immediately=false`, `FAKE` reads and writes files under `path` as `asu-<gnsid>/<key-hash>.bin`, where `<gnsid>` is the decimal `XXH32` hash of the resolved namespace, `latency_us` is the simulated delay in microseconds, and `worker_threads` is the background file I/O thread count. Setting `true` skips file I/O and reports misses for all lookups. |
-| `client.namespace_value_sizes` | Applies only when no model is configured. Optional fixed object byte sizes (`namespace:bytes`, comma-separated) for single-object reads that automatically allocate destination buffers. Standard inference engine KV cache transfers supply target lengths and do not need this setting. |
-| `client.offset_alignment` | Offset alignment in bytes for model layouts (default 512). Set to 0 to preserve the supplied offsets. Without a model layout, KVClient always preserves the supplied offsets. |
+| `client.namespace_value_sizes` | Optional fixed object byte sizes (`namespace:bytes`, comma-separated) for single-object reads that automatically allocate destination buffers. Standard inference engine KV cache transfers supply target lengths and do not need this setting. |
 
-See [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) for model examples. Run `"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"` with the client configuration to check namespace capacities. Avoid reading old data with a new layout or alignment.
-
-For DeepSeek-V4.1-Flash on vLLM-Ascend, all SWA and DSpark SWA groups for a block share one key in `<base_kvns>_swa_pp0` by default. Set `model.mtp_layers` to the number of stored DSpark layers (0 when disabled, 3 for the full draft). A hit requires all groups to be written. Deleting any group invalidates the entire key. When the engine replays SWA and skips these groups, set `model.vllm.swa_bounded_replay=true` to omit the SWA namespace.
-
-With vLLM-Ascend v0.30.0, GLM-5.2 and GLM-5.3 use SFA caches. BF16 and FP16 transfers keep NoPE and RoPE separate even when the block size increases.
-
-For **SGLang**, set `inference.engine=sglang` in `$SDK_CONFIG`. With model layout enabled, KVClient includes a single 4096-byte warmup slice in `model.base_kvns`. If you configure namespace sizes manually without a model and disable the Mooncake memory pool (`global_segment_size=0`), include the warmup object under the tenant name (`default` or the configured `tenant_id`).
+For **SGLang**, change `inference.engine` to `sglang` in `$SDK_CONFIG`. Some SGLang versions write and read back a 4096-byte warmup object during startup; if the Mooncake memory pool is disabled (for example, `global_segment_size=0`), also configure the fixed size for the tenant's default namespace (`default` for the default tenant, or substitute `tenant_id` from the Mooncake configuration):
 
 ```ini
 inference.engine=sglang
 client.namespace_value_sizes=default:4096
 ```
+
+### 4.3 Model Layout and Offset Alignment
+
+Model offset mapping is disabled by default. When disabled, KVClient ignores `model.*`, preserves caller offsets and uses manually configured namespace sizes. Keep it disabled if the caller already aligns offsets. To compute namespace sizes and map offsets from the model layout, set `client.enable_offset_mapping=true` and supply the model settings.
+
+With mapping enabled, `client.offset_alignment` sets the alignment of each slice start in bytes (default 512). Setting it to 0 preserves the original offsets while retaining namespace size calculation and slice boundary checks.
+
+When enabling offset mapping, match the model settings in [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) to your engine configuration and set `model.base_kvns` to the Mooncake tenant name. KVClient computes namespace sizes at initialization. Do not reuse cached data after changing the layout or alignment.
+
+To calculate namespace sizes offline, run the following command after installing the standalone SDK. The tool reads the engine, model and alignment settings and prints one `namespace:bytes` line per namespace. It can run before you enable offset mapping on the client.
+
+```bash
+"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"
+```
+
+For DeepSeek-V4.1-Flash on vLLM-Ascend v0.30.0, all SWA groups for a block, including enabled DSpark layers, share one key in `<base_kvns>_swa_pp0`. Set `model.mtp_layers` to the number of stored DSpark layers (0 when disabled, 3 for the full draft). ASU reports a hit only after receiving all expected slices for that key. Deleting any group invalidates the entire key.
 
 ## 5. Enabling ExternalStore and Starting the Service
 

@@ -166,6 +166,11 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
         } else if (key == "client.namespace_value_sizes") {
             auto status = ParseNamespaceValueSizes(value, config.namespaceValueSizes);
             if (!status.ok()) { return status; }
+        } else if (key == "client.enable_offset_mapping") {
+            if (!TryParseConfigBool(value, config.enableOffsetMapping)) {
+                return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                     "invalid client.enable_offset_mapping: " + value);
+            }
         } else if (key == "client.offset_alignment") {
             auto status = ParseOffsetAlignment(value, config.offsetAlignmentBytes);
             if (!status.ok()) { return status; }

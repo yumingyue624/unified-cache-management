@@ -108,10 +108,7 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
     valueSizesByGnsid.clear();
     outOffsetMaps.clear();
     mappings.clear();
-    KvModelConfig model;
-    auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
-    if (!status.ok()) { return status; }
-    if (!model.Enabled()) {
+    if (!config.enableOffsetMapping) {
         for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
             auto [it, inserted] = valueSizesByGnsid.emplace(HashNamespace(namespaceName), bytes);
             if (!inserted && it->second != bytes) {
@@ -122,6 +119,10 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
         }
         return Status::OK();
     }
+
+    KvModelConfig model;
+    auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
+    if (!status.ok()) { return status; }
     status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
                                  outOffsetMaps, mappings);
     if (!status.ok()) { return status; }

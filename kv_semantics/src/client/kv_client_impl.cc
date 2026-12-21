@@ -208,6 +208,7 @@ Status KvClientImpl::Shutdown()
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
         offsetMaps_.clear();
+        namespaceMappings_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
     }

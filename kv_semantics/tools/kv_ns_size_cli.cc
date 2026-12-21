@@ -70,9 +70,6 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
     kv::KvModelConfig model;
     auto status = kv::BuildModelConfigFromAttrs(config.attrs, engine, model);
     if (!status.ok()) { return status; }
-    if (!model.Enabled()) {
-        return kv::Status::Error(kv::StatusCode::INVALID_ARGUMENT, "model.name is not configured");
-    }
     std::vector<kv::NamespaceSlicePlan> plans;
     status = kv::ComputeModelLayout(engine, model, plans);
     if (!status.ok()) { return status; }
