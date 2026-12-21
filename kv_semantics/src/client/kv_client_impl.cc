@@ -127,7 +127,8 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto layoutStatus = InitModelLayout(config, namespaceLayout_, offsetMaps_);
+    auto layoutStatus =
+        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceLayout_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -205,7 +206,8 @@ Status KvClientImpl::Shutdown()
         snapshot = std::move(snapshot_);
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
-        namespaceLayout_ = {};
+        valueSizesByGnsid_.clear();
+        namespaceLayout_.sources.clear();
         offsetMaps_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
@@ -533,7 +535,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
     if (opType == AsuOpType::QUERY) {
         ctx->queryResult.exists.assign(keys.size(), 0);
         std::lock_guard<std::mutex> lock{mutex_};
-        const auto& sizes = namespaceLayout_.valueSizesByGnsid;
+        const auto& sizes = valueSizesByGnsid_;
         if (!sizes.empty()) {
             auto& valueSizes = ctx->queryResult.valueSizes;
             valueSizes.reserve(keys.size());

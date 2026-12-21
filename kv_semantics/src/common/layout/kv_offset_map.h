@@ -42,17 +42,21 @@ struct OffsetMapEntry {
 // Maps each unpadded slice offset to its ASU byte offset and expected length.
 struct NamespaceOffsetMap {
     std::string namespaceName;
-    std::size_t valueSizeBytes{0};  // ASU object size including alignment padding.
+    std::size_t valueSizeBytes{0};    // ASU object size including alignment padding.
+    std::size_t logicalSizeBytes{0};  // Sum of the original slice lengths.
     // Identity maps still need entries to validate slice boundaries and lengths.
     std::unordered_map<std::uint32_t, OffsetMapEntry> offsetMap;
 };
 
-Status ComputeModelMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
-                        NamespaceLayout& layout);
+// Builds one offset map per namespace, keyed by GNSID.
+Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
+                           NamespaceLayout& layout);
 
-Status InitModelLayout(const KvClientConfig& config, NamespaceLayout& layout,
-                       std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps);
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           NamespaceLayout& layout);
 
 // Caches the last namespace lookup for consecutive entries in the same batch.
 struct OffsetMapAligner {

@@ -54,7 +54,7 @@ struct NamespaceSlicePlan {
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
                           std::vector<NamespaceSlicePlan>& plans);
 
-// Build logical namespace sizes and group ranges before applying ASU padding.
+// Map source groups to ranges in a shared namespace before ASU alignment.
 Status BuildNamespaceMappings(const std::vector<NamespaceSlicePlan>& plans,
                               NamespaceLayout& layout);
 
