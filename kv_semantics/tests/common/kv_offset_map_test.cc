@@ -589,8 +589,8 @@ TEST(KvOffsetMapTest, SwaNamespaceMappingDoesNotRequireAlignmentMaps)
     const auto engine = InferenceEngine::VLLM_ASCEND;
     const ModelGeometrySpec* spec = nullptr;
     ASSERT_TRUE(ResolveModelSpec(engine, model, spec).ok());
-    NamespaceLayout layout;
-    ASSERT_TRUE(BuildSwaGroupRanges(engine, model, *spec, layout).ok());
+    NamespaceRemapper remapper;
+    ASSERT_TRUE(BuildSwaNamespaceRemaps(engine, model, *spec, remapper).ok());
 
     const auto main = HashNamespace("tenant-a_group0_pp0");
     const auto swa = HashNamespace("tenant-a_swa_pp0");
@@ -599,19 +599,19 @@ TEST(KvOffsetMapTest, SwaNamespaceMappingDoesNotRequireAlignmentMaps)
     ResolvedKVBuffer entry;
     entry.key.gnsid = draft;
     entry.buffer.region.size = sliceBytes;
-    ASSERT_TRUE(layout.RemapGnsidAndOffset(entry).ok());
+    ASSERT_TRUE(remapper.RemapGnsidAndOffset(entry).ok());
     EXPECT_EQ(entry.key.gnsid, swa);
     EXPECT_EQ(entry.offset, 40U * sliceBytes);
-    EXPECT_EQ(layout.swaGroups.at(draft).sourceSize, 3U * sliceBytes);
+    EXPECT_EQ(remapper.remapBySourceGnsid.at(draft).sourceValueSize, 3U * sliceBytes);
 
     entry.key.gnsid = main;
     entry.offset = sliceBytes;
-    ASSERT_TRUE(layout.RemapGnsidAndOffset(entry).ok());
+    ASSERT_TRUE(remapper.RemapGnsidAndOffset(entry).ok());
     EXPECT_EQ(entry.key.gnsid, main);
     EXPECT_EQ(entry.offset, sliceBytes);
 }
 
-TEST(KvOffsetMapTest, SwaGroupRangesFollowDraftCountAndEngine)
+TEST(KvOffsetMapTest, SwaNamespaceRemapsFollowDraftCountAndEngine)
 {
     KvModelConfig model;
     model.name = "deepseek-v4.1-flash";
@@ -621,17 +621,18 @@ TEST(KvOffsetMapTest, SwaGroupRangesFollowDraftCountAndEngine)
     model.vllm.deviceType = AscendDeviceType::A2;
     model.useLayerwise = false;
     const ModelGeometrySpec* spec = nullptr;
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     constexpr auto vllm = InferenceEngine::VLLM_ASCEND;
     for (const auto draftLayers : {0U, 1U, 2U, 3U}) {
         model.mtpLayers = draftLayers;
         ASSERT_TRUE(ResolveModelSpec(vllm, model, spec).ok());
-        ASSERT_TRUE(BuildSwaGroupRanges(vllm, model, *spec, layout).ok());
-        ASSERT_EQ(layout.swaGroups.size(), draftLayers == 0 ? 10U : 11U);
+        ASSERT_TRUE(BuildSwaNamespaceRemaps(vllm, model, *spec, remapper).ok());
+        ASSERT_EQ(remapper.remapBySourceGnsid.size(), draftLayers == 0 ? 10U : 11U);
         if (draftLayers > 0) {
-            const auto& draft = layout.swaGroups.at(HashNamespace("tenant-a_group12_pp0"));
-            EXPECT_EQ(draft.baseOffset, 40U * 131072U);
-            EXPECT_EQ(draft.sourceSize, draftLayers * 131072U);
+            const auto& draft =
+                remapper.remapBySourceGnsid.at(HashNamespace("tenant-a_group12_pp0"));
+            EXPECT_EQ(draft.targetBaseOffset, 40U * 131072U);
+            EXPECT_EQ(draft.sourceValueSize, draftLayers * 131072U);
         }
     }
 
@@ -642,8 +643,8 @@ TEST(KvOffsetMapTest, SwaGroupRangesFollowDraftCountAndEngine)
     sglang.kvCacheDtype = CacheDtype::FP8_E4M3;
     sglang.sglang.kvLayout = SglangKvLayout::V4;
     ASSERT_TRUE(ResolveModelSpec(InferenceEngine::SGLANG, sglang, spec).ok());
-    ASSERT_TRUE(BuildSwaGroupRanges(InferenceEngine::SGLANG, sglang, *spec, layout).ok());
-    EXPECT_TRUE(layout.swaGroups.empty());
+    ASSERT_TRUE(BuildSwaNamespaceRemaps(InferenceEngine::SGLANG, sglang, *spec, remapper).ok());
+    EXPECT_TRUE(remapper.remapBySourceGnsid.empty());
 }
 
 TEST(KvOffsetMapTest, DisablingMappingClearsSwaSourcesAndRestoresManualSizes)
@@ -658,18 +659,18 @@ TEST(KvOffsetMapTest, DisablingMappingClearsSwaSourcesAndRestoresManualSizes)
         {"model.kv_cache_dtype",   "bf16"               },
         {"model.vllm.device_type", "a2"                 }
     };
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
+    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
     const auto group = HashNamespace("tenant-a_group2_pp0");
-    ASSERT_EQ(layout.swaGroups.count(group), 1U);
+    ASSERT_EQ(remapper.remapBySourceGnsid.count(group), 1U);
     ASSERT_EQ(sizes.at(group), 4U * 131072U);
 
     cfg.enableOffsetMapping = false;
     cfg.namespaceValueSizes.emplace("tenant-a_group2_pp0", 8192U);
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
-    EXPECT_TRUE(layout.swaGroups.empty());
+    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
+    EXPECT_TRUE(remapper.remapBySourceGnsid.empty());
     EXPECT_TRUE(maps.empty());
     ASSERT_EQ(sizes.size(), 1U);
     EXPECT_EQ(sizes.at(group), 8192U);
@@ -691,11 +692,11 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
     auto resolver = CreateDefaultKeyResolver(cfg.keyResolution, 0);
     constexpr std::uint32_t sliceBytes = 69632;
     const auto target = HashNamespace("tenant-a_swa_pp0");
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
-    ASSERT_EQ(layout.swaGroups.size(), 11U);
+    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
+    ASSERT_EQ(remapper.remapBySourceGnsid.size(), 11U);
     ASSERT_EQ(sizes.size(), 13U);
     EXPECT_EQ(sizes.at(target), 43U * sliceBytes);
     EXPECT_EQ(maps.at(target).valueSizeBytes, 43U * sliceBytes);
@@ -714,7 +715,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
         std::vector<ResolvedCacheKey> keys{entry.key, entry.key};
         const auto mainGnsid = HashNamespace("tenant-a_group0_pp0");
         keys[1].gnsid = mainGnsid;
-        layout.RemapGnsids(keys);
+        remapper.RemapGnsids(keys);
         EXPECT_EQ(keys[0].gnsid, target);
         EXPECT_EQ(keys[0].keyBytes, identity);
         EXPECT_EQ(keys[1].gnsid, mainGnsid);
@@ -722,7 +723,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
         for (std::uint32_t i = 0; i < count; ++i) {
             auto part = entry;
             part.offset = i * sliceBytes;
-            ASSERT_TRUE(layout.RemapGnsidAndOffset(part).ok());
+            ASSERT_TRUE(remapper.RemapGnsidAndOffset(part).ok());
             EXPECT_EQ(part.key.gnsid, target);
             const auto index = (group - 2) * 4 + i;
             EXPECT_EQ(part.offset, index * sliceBytes);
@@ -730,14 +731,14 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
             EXPECT_EQ(part.offset, index * sliceBytes);
         }
         entry.offset = count * sliceBytes;
-        EXPECT_EQ(layout.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
+        EXPECT_EQ(remapper.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
         entry.offset -= 1;
-        EXPECT_EQ(layout.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
+        EXPECT_EQ(remapper.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
     }
 
     cfg.attrs["model.vllm.swa_bounded_replay"] = "true";
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
-    EXPECT_TRUE(layout.swaGroups.empty());
+    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
+    EXPECT_TRUE(remapper.remapBySourceGnsid.empty());
     ASSERT_EQ(sizes.size(), 1U);
     EXPECT_EQ(sizes.count(HashNamespace("tenant-a_group0_pp0")), 1U);
     OffsetMapAligner replayAligner{maps};
@@ -746,7 +747,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
         replayAligner.AlignEntry(HashNamespace("tenant-a_group2_pp0"), offset, sliceBytes).code,
         StatusCode::INVALID_ARGUMENT);
     cfg.attrs["model.vllm.swa_bounded_replay"] = "invalid";
-    EXPECT_EQ(InitModelLayout(cfg, sizes, maps, layout).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(InitModelLayout(cfg, sizes, maps, remapper).code, StatusCode::INVALID_ARGUMENT);
 }
 
 TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)
@@ -1078,7 +1079,7 @@ TEST(KvOffsetMapTest, ClientFileReaderKeepsRuntimeFieldsAndEngineFallback)
 
 TEST(KvOffsetMapTest, RejectsInvalidFinalAttributesDuringLayoutInitialization)
 {
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     const std::string path = "kv-offset-map-config-test.conf";
     KvClientConfig cfg;
@@ -1091,7 +1092,7 @@ TEST(KvOffsetMapTest, RejectsInvalidFinalAttributesDuringLayoutInitialization)
         std::ofstream(path) << "inference.engine=vllm_ascend\nclient.enable_offset_mapping=true\n"
                             << fields;
         ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
-        EXPECT_EQ(InitModelLayout(cfg, sizes, maps, layout).code, StatusCode::INVALID_ARGUMENT)
+        EXPECT_EQ(InitModelLayout(cfg, sizes, maps, remapper).code, StatusCode::INVALID_ARGUMENT)
             << fields;
         EXPECT_TRUE(maps.empty());
     }
@@ -1100,7 +1101,7 @@ TEST(KvOffsetMapTest, RejectsInvalidFinalAttributesDuringLayoutInitialization)
 
 TEST(KvOffsetMapTest, InitializesMapsFromFinalAttributesRegardlessOfFieldOrder)
 {
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     const std::string path = "kv-offset-map-attrs.conf";
     std::ofstream(path) << "model.name=glm-5.2\nmodel.block_size=bad\nmodel.block_size=128\n"
@@ -1115,14 +1116,14 @@ TEST(KvOffsetMapTest, InitializesMapsFromFinalAttributesRegardlessOfFieldOrder)
     EXPECT_EQ(cfg.attrs.at("model.block_size"), "128");
     EXPECT_EQ(cfg.attrs.at("model.pp_layer_counts"), "40,38");
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    status = InitModelLayout(cfg, sizes, maps, layout);
+    status = InitModelLayout(cfg, sizes, maps, remapper);
     ASSERT_TRUE(status.ok()) << status.message;
     EXPECT_FALSE(maps.empty());
 }
 
 TEST(KvOffsetMapTest, ModelLayoutAloneDeterminesNamespaceSizes)
 {
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     const std::string path = "kv-offset-map-warmup.conf";
     KvClientConfig cfg;
@@ -1135,7 +1136,7 @@ TEST(KvOffsetMapTest, ModelLayoutAloneDeterminesNamespaceSizes)
              << "model.kv_cache_dtype=fp8_e4m3\nmodel.indexer_kv_dtype=fp8_e4m3\n";
     }
     ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
+    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
     EXPECT_EQ(sizes.count(HashNamespace("extra")), 0U);
     EXPECT_EQ(sizes.at(HashNamespace("tenant-a")), 4096U);
     EXPECT_EQ(sizes.at(HashNamespace("tenant-a_k_pp0")), 3274752U);
@@ -1148,7 +1149,7 @@ TEST(KvOffsetMapTest, ModelLayoutAloneDeterminesNamespaceSizes)
 
 TEST(KvOffsetMapTest, HotPathValidatesWarmupAndOutOfOrderModelSlices)
 {
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     KvClientConfig clientCfg;
     clientCfg.keyResolution.engine = InferenceEngine::SGLANG;
@@ -1163,7 +1164,7 @@ TEST(KvOffsetMapTest, HotPathValidatesWarmupAndOutOfOrderModelSlices)
     };
 
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps;
-    ASSERT_TRUE(InitModelLayout(clientCfg, sizes, offsetMaps, layout).ok());
+    ASSERT_TRUE(InitModelLayout(clientCfg, sizes, offsetMaps, remapper).ok());
     const std::uint32_t warmupGnsid = HashNamespace("tenant-a");
     ASSERT_EQ(sizes.count(warmupGnsid), 1U);
     EXPECT_EQ(sizes.at(warmupGnsid), 4096U);
@@ -1244,10 +1245,10 @@ TEST(KvOffsetMapTest, DisabledMappingSkipsModelValidationAndKeepsManualSizes)
         ASSERT_TRUE(status.ok()) << status.message;
         EXPECT_FALSE(cfg.enableOffsetMapping);
         std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-        NamespaceLayout layout;
+        NamespaceRemapper remapper;
         std::unordered_map<std::uint32_t, std::size_t> sizes;
-        ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
-        EXPECT_TRUE(layout.swaGroups.empty());
+        ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
+        EXPECT_TRUE(remapper.remapBySourceGnsid.empty());
         EXPECT_TRUE(maps.empty());
         EXPECT_EQ(sizes.at(HashNamespace("default")), 4096U);
     }
@@ -1255,14 +1256,14 @@ TEST(KvOffsetMapTest, DisabledMappingSkipsModelValidationAndKeepsManualSizes)
 
 TEST(KvOffsetMapTest, InitWithoutModelKeepsManualNamespaceSizes)
 {
-    NamespaceLayout layout;
+    NamespaceRemapper remapper;
     std::unordered_map<std::uint32_t, std::size_t> sizes;
     KvClientConfig cfg;
     cfg.keyResolution.engine = InferenceEngine::SGLANG;
     const auto gnsid = HashNamespace("legacy");
     cfg.namespaceValueSizes.emplace("legacy", 8192);
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, layout).ok());
+    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
     EXPECT_TRUE(maps.empty());
     ASSERT_EQ(sizes.size(), 1U);
     EXPECT_EQ(sizes.at(gnsid), 8192U);

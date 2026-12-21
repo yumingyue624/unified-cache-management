@@ -52,13 +52,13 @@ struct ResolvedKVBuffer {
 };
 
 // Source ranges use logical offsets before ASU alignment.
-struct NamespaceLayout {
-    struct SwaGroupRange {
+struct NamespaceRemapper {
+    struct NamespaceRemapEntry {
         std::uint32_t targetGnsid;
-        std::uint32_t baseOffset;
-        std::uint32_t sourceSize;
+        std::uint32_t targetBaseOffset;
+        std::uint32_t sourceValueSize;
     };
-    std::unordered_map<std::uint32_t, SwaGroupRange> swaGroups;
+    std::unordered_map<std::uint32_t, NamespaceRemapEntry> remapBySourceGnsid;
 
     Status RemapGnsidAndOffset(ResolvedKVBuffer& entry) const;
     void RemapGnsids(std::vector<ResolvedCacheKey>& keys) const;
