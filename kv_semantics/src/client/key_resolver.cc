@@ -49,9 +49,9 @@ std::uint32_t HashNamespace(std::string_view kvns)
 
 Status NamespaceLayout::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
 {
-    if (sources.empty()) { return Status::OK(); }
-    const auto it = sources.find(entry.key.gnsid);
-    if (it == sources.end()) { return Status::OK(); }
+    if (swaGroups.empty()) { return Status::OK(); }
+    const auto it = swaGroups.find(entry.key.gnsid);
+    if (it == swaGroups.end()) { return Status::OK(); }
     const auto& [targetGnsid, baseOffset, sourceSize] = it->second;
     // A valid slice in the next group must not mask an out-of-bounds source offset.
     if (entry.offset > sourceSize || entry.buffer.region.size > sourceSize - entry.offset) {
@@ -64,10 +64,10 @@ Status NamespaceLayout::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
 
 void NamespaceLayout::RemapGnsids(std::vector<ResolvedCacheKey>& keys) const
 {
-    if (sources.empty()) { return; }
+    if (swaGroups.empty()) { return; }
     for (auto& key : keys) {
-        const auto it = sources.find(key.gnsid);
-        if (it != sources.end()) { key.gnsid = it->second.targetGnsid; }
+        const auto it = swaGroups.find(key.gnsid);
+        if (it != swaGroups.end()) { key.gnsid = it->second.targetGnsid; }
     }
 }
 

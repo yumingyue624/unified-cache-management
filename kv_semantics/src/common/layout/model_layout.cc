@@ -240,30 +240,12 @@ void ExpandSglangDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
     }
 }
 
-void AppendVllmDsv4SwaLayout(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
-                             const KvModelConfig& cfg, std::uint32_t firstGroup,
-                             std::vector<NamespaceSlicePlan>& plans)
+std::uint64_t VllmSwaSliceBytes(const Dsv4GeometrySpec& geom, const KvModelConfig& cfg)
 {
-    const auto slots = geom.kvSources.size();
     const std::uint64_t dim = geom.headDim;
     const auto bytesPerToken =
         cfg.vllm.deviceType == AscendDeviceType::A5 ? dim + (dim / 32) * 2 : dim * 2;
-    const auto sliceBytes = bytesPerToken * cfg.blockSize;
-    const auto layers = spec.numHiddenLayers + cfg.mtpLayers;
-
-    // AscendStore submits each group separately, with offsets starting at zero.
-    NamespaceSlicePlan swa;
-    swa.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", 0);
-    swa.sliceLengths.assign(layers, sliceBytes);
-    auto appendGroup = [&](std::size_t firstLayer, std::size_t count) {
-        const auto group = firstGroup + swa.sources.size();
-        swa.sources.push_back(
-            {FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(group), 0),
-             firstLayer * sliceBytes, count * sliceBytes});
-    };
-    for (std::size_t i = 0; i < spec.numHiddenLayers; i += slots) { appendGroup(i, slots); }
-    if (cfg.mtpLayers > 0) { appendGroup(spec.numHiddenLayers, cfg.mtpLayers); }
-    plans.emplace_back(std::move(swa));
+    return bytesPerToken * cfg.blockSize;
 }
 
 // DeepSeek-V4.1-Flash vLLM-Ascend v0.30.0 multi-group bulk layout (PP=1).
@@ -293,11 +275,9 @@ void ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
     // group0: Full-context MLA + Indexer owned ONLY by kvSources.
     // pool_worker.py:613 sorts layer names lexicographically inside each physical layer:
     //   ".indexer.k_cache" < ".indexer.k_cache_folded" (A5 L20) < ".long_kv_cache".
-    bool hasState = false;
     NamespaceSlicePlan mlaGroup;
     mlaGroup.namespaceName = FormatNamespaceName(cfg.baseKvns, "group0", 0);
     for (const auto& src : sortedSources) {
-        if (src.compressRatio > 1U) { hasState = true; }
         const std::uint64_t compressedRows =
             static_cast<std::uint64_t>(cfg.blockSize / src.compressRatio);
         mlaGroup.sliceLengths.push_back(idxKPerRowBytes * compressedRows);
@@ -310,8 +290,10 @@ void ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
     outPlans.emplace_back(std::move(mlaGroup));
 
     if (cfg.vllm.swaBoundedReplay) { return; }
-    // Non-cacheable compressor state still occupies group 1 when present.
-    AppendVllmDsv4SwaLayout(spec, geom, cfg, hasState ? 2U : 1U, outPlans);
+    NamespaceSlicePlan swa;
+    swa.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", 0);
+    swa.sliceLengths.assign(spec.numHiddenLayers + cfg.mtpLayers, VllmSwaSliceBytes(geom, cfg));
+    outPlans.emplace_back(std::move(swa));
 }
 
 std::uint64_t ComputeSglangDsv4PageBytes(const SglangModelOptions& options, std::uint64_t slots,
@@ -546,39 +528,45 @@ Status ExpandSglangLayout(const ModelGeometrySpec& spec, const KvModelConfig& cf
 }  // namespace
 
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
-                          std::vector<NamespaceSlicePlan>& plans)
+                          const ModelGeometrySpec& spec, std::vector<NamespaceSlicePlan>& plans)
 {
     plans.clear();
-    const ModelGeometrySpec* spec = nullptr;
-    auto status = ResolveModelSpec(engine, modelConfig, spec);
-    if (!status.ok()) { return status; }
-    return engine == InferenceEngine::VLLM_ASCEND ? ExpandVllmLayout(*spec, modelConfig, plans)
-                                                  : ExpandSglangLayout(*spec, modelConfig, plans);
+    return engine == InferenceEngine::VLLM_ASCEND ? ExpandVllmLayout(spec, modelConfig, plans)
+                                                  : ExpandSglangLayout(spec, modelConfig, plans);
 }
 
-Status BuildNamespaceMappings(const std::vector<NamespaceSlicePlan>& plans, NamespaceLayout& layout)
+Status BuildSwaGroupRanges(InferenceEngine engine, const KvModelConfig& cfg,
+                           const ModelGeometrySpec& spec, NamespaceLayout& layout)
 {
-    NamespaceLayout built;
-    for (const auto& plan : plans) {
-        if (plan.sources.empty()) { continue; }
-        const auto target = HashNamespace(plan.namespaceName);
-        for (const auto& source : plan.sources) {
-            if (source.baseOffset > kMaxProtocolOffset ||
-                source.sourceSize > kMaxProtocolOffset - source.baseOffset) {
-                return Status::Error(
-                    StatusCode::INVALID_ARGUMENT,
-                    "source range exceeds protocol limit: " + source.namespaceName);
-            }
-            const NamespaceLayout::Mapping mapping{target,
-                                                   static_cast<std::uint32_t>(source.baseOffset),
-                                                   static_cast<std::uint32_t>(source.sourceSize)};
-            if (!built.sources.emplace(HashNamespace(source.namespaceName), mapping).second) {
-                return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                     "conflicting source namespace: " + source.namespaceName);
-            }
+    layout.swaGroups.clear();
+    const auto* geom = std::get_if<Dsv4GeometrySpec>(&spec.geometry);
+    if (engine != InferenceEngine::VLLM_ASCEND || !geom || cfg.vllm.swaBoundedReplay) {
+        return Status::OK();
+    }
+
+    const auto sliceBytes = VllmSwaSliceBytes(*geom, cfg);
+    const auto layers = spec.numHiddenLayers + cfg.mtpLayers;
+    if (sliceBytes * layers > kMaxProtocolOffset) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "SWA group range exceeds protocol limit");
+    }
+    // Non-cacheable compressor state still occupies group 1 when present.
+    const bool hasState = std::any_of(geom->kvSources.begin(), geom->kvSources.end(),
+                                      [](const auto& src) { return src.compressRatio > 1U; });
+    auto group = hasState ? 2U : 1U;
+    const auto target = HashNamespace(FormatNamespaceName(cfg.baseKvns, "swa", 0));
+    const auto slots = geom->kvSources.size();
+    for (std::size_t first = 0; first < layers; first += slots) {
+        const auto count = std::min(slots, layers - first);
+        const auto name = FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(group++), 0);
+        const NamespaceLayout::SwaGroupRange range{target,
+                                                   static_cast<std::uint32_t>(first * sliceBytes),
+                                                   static_cast<std::uint32_t>(count * sliceBytes)};
+        if (!layout.swaGroups.emplace(HashNamespace(name), range).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "conflicting source namespace: " + name);
         }
     }
-    layout = std::move(built);
     return Status::OK();
 }
 
