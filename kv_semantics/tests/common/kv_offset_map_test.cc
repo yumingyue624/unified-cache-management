@@ -638,7 +638,7 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
         std::vector<ResolvedCacheKey> keys{entry.key, entry.key};
         const auto mainGnsid = HashNamespace("tenant-a_group0_pp0");
         keys[1].gnsid = mainGnsid;
-        layout.RemapKeys(keys);
+        layout.RemapGnsids(keys);
         EXPECT_EQ(keys[0].gnsid, target);
         EXPECT_EQ(keys[0].keyBytes, identity);
         EXPECT_EQ(keys[1].gnsid, mainGnsid);

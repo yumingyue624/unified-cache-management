@@ -545,7 +545,7 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
     }
 
     // Look up logical sizes before routing query/delete to shared storage.
-    namespaceLayout_.RemapKeys(ctx->keys);
+    namespaceLayout_.RemapGnsids(ctx->keys);
 
     auto status = taskManager_.Submit(std::move(ctx), taskId);
     if (!status.ok()) { return status; }
