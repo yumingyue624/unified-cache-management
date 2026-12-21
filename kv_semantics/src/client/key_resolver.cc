@@ -62,7 +62,7 @@ Status NamespaceLayout::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
     return Status::OK();
 }
 
-void NamespaceLayout::RemapKeys(std::vector<ResolvedCacheKey>& keys) const
+void NamespaceLayout::RemapGnsids(std::vector<ResolvedCacheKey>& keys) const
 {
     if (sources.empty()) { return; }
     for (auto& key : keys) {

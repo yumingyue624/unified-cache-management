@@ -62,7 +62,7 @@ struct NamespaceLayout {
     std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid;
 
     Status RemapGnsidAndOffset(ResolvedKVBuffer& entry) const;
-    void RemapKeys(std::vector<ResolvedCacheKey>& keys) const;
+    void RemapGnsids(std::vector<ResolvedCacheKey>& keys) const;
 };
 
 // Resolves namespace and storage identity before routing. Input buffers and offsets
