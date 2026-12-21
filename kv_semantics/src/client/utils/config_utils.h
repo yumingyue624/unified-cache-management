@@ -23,17 +23,26 @@
  * */
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include "kv_types.h"
 
 namespace kv {
 
-Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine);
-Status ParseNamespaceValueSizes(const std::string& value,
-                                std::unordered_map<std::string, std::size_t>& outSizes);
+inline Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine)
+{
+    if (value == "vllm_ascend") {
+        engine = InferenceEngine::VLLM_ASCEND;
+    } else if (value == "sglang") {
+        engine = InferenceEngine::SGLANG;
+    } else if (value == "generic") {
+        engine = InferenceEngine::GENERIC;
+    } else {
+        return Status::Error(StatusCode::INVALID_ARGUMENT,
+                             "Unrecognized inference.engine='" + value + "'");
+    }
+    return Status::OK();
+}
 
 bool TryParseAsuInfoKey(const std::string& key, NodeId& nodeId);
 bool TryGetTransportAttrKey(const std::string& key, std::string& attrKey);

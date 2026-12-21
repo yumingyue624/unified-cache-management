@@ -25,7 +25,6 @@ set_target_properties(kv_layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(kv_ns_size_tool
     ../tools/kv_ns_size_cli.cc
-    client/utils/config_parser.cc
     client/key_resolver.cc
     common/utils/parser_common.cc
 )

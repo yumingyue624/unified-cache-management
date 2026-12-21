@@ -35,6 +35,25 @@
 namespace kv {
 namespace {
 
+Status ParseNamespaceValueSizes(const std::string& value,
+                                std::unordered_map<std::string, std::size_t>& outSizes)
+{
+    for (const auto& entry : SplitConfigValue(value, ',')) {
+        const auto pos = entry.rfind(':');
+        const auto namespaceName = TrimConfigValue(entry.substr(0, pos));
+        std::size_t bytes = 0;
+        if (pos == std::string::npos || namespaceName.empty() ||
+            !TryParseConfigInteger(TrimConfigValue(entry.substr(pos + 1)), bytes) || bytes == 0) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT, "invalid namespace size: " + entry);
+        }
+        if (!outSizes.emplace(namespaceName, bytes).second) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "duplicate namespace: " + namespaceName);
+        }
+    }
+    return Status::OK();
+}
+
 bool ParseClientBool(const std::string& value)
 {
     const auto normalized = ToLower(value);
