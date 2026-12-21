@@ -180,6 +180,7 @@ private:
     bool refreshInProgress_{false};
     // Last accepted initialization config.
     KvClientConfig config_;
+    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid_;
     NamespaceLayout namespaceLayout_;
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> offsetMaps_;
     // Source for dynamic global views; may be backed by viewServiceAddrs.

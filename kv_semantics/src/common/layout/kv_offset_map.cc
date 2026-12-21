@@ -32,6 +32,10 @@ namespace {
 Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans,
                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid)
 {
+    if (plans.empty()) {
+        return Status::Error(StatusCode::INVALID_ARGUMENT, "slice plan list cannot be empty");
+    }
+
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> built;
     built.reserve(plans.size());
 
@@ -41,7 +45,13 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans,
         entryMap.namespaceName = plan.namespaceName;
         const auto gnsid = HashNamespace(plan.namespaceName);
 
-        auto status = ComputeNamespaceSize(plan, entryMap.valueSizeBytes, offsets);
+        if (const auto dup = built.find(gnsid); dup != built.end()) {
+            return Status::Error(StatusCode::INVALID_ARGUMENT,
+                                 "gnsid collision or duplicate namespace: '" + plan.namespaceName +
+                                     "' vs '" + dup->second.namespaceName + "'");
+        }
+
+        auto status = ComputeNamespaceSize(plan, entryMap.valueSizeBytes, &offsets);
         if (!status.ok()) { return status; }
         entryMap.offsetMap.reserve(offsets.size());
         std::uint32_t rawOffset = 0;
@@ -51,6 +61,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans,
             rawOffset += length;
         }
 
+        entryMap.logicalSizeBytes = rawOffset;
         built.emplace(gnsid, std::move(entryMap));
     }
 
@@ -60,9 +71,9 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans,
 
 }  // namespace
 
-Status ComputeModelMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
-                        NamespaceLayout& layout)
+Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
+                           NamespaceLayout& layout)
 {
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
@@ -72,15 +83,17 @@ Status ComputeModelMaps(InferenceEngine engine, const KvModelConfig& modelConfig
     return BuildOffsetMaps(plans, offsetMapsByGnsid);
 }
 
-Status InitModelLayout(const KvClientConfig& config, NamespaceLayout& layout,
-                       std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMaps)
+Status InitModelOffsetMaps(const KvClientConfig& config,
+                           std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
+                           std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
+                           NamespaceLayout& layout)
 {
-    layout = {};
-    offsetMaps.clear();
+    valueSizesByGnsid.clear();
+    outOffsetMaps.clear();
+    layout.sources.clear();
     if (!config.enableOffsetMapping) {
         for (const auto& [namespaceName, bytes] : config.namespaceValueSizes) {
-            auto [it, inserted] =
-                layout.valueSizesByGnsid.emplace(HashNamespace(namespaceName), bytes);
+            auto [it, inserted] = valueSizesByGnsid.emplace(HashNamespace(namespaceName), bytes);
             if (!inserted && it->second != bytes) {
                 return Status::Error(
                     StatusCode::INVALID_ARGUMENT,
@@ -93,7 +106,20 @@ Status InitModelLayout(const KvClientConfig& config, NamespaceLayout& layout,
     KvModelConfig model;
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
-    return ComputeModelMaps(config.keyResolution.engine, model, offsetMaps, layout);
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, outOffsetMaps, layout);
+    if (!status.ok()) { return status; }
+    for (const auto& [gnsid, nsMap] : outOffsetMaps) {
+        valueSizesByGnsid.emplace(gnsid, nsMap.logicalSizeBytes);
+    }
+    // Query reports the source group size before remapping to the shared object.
+    for (const auto& [gnsid, source] : layout.sources) {
+        if (!valueSizesByGnsid.emplace(gnsid, source.sourceSize).second) {
+            return Status::Error(
+                StatusCode::INVALID_ARGUMENT,
+                "source namespace collides with target gnsid=" + std::to_string(gnsid));
+        }
+    }
+    return Status::OK();
 }
 
 Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
