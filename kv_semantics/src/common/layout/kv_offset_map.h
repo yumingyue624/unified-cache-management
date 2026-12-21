@@ -56,7 +56,7 @@ Status ComputeKvOffsetMaps(
 Status InitModelLayout(const KvClientConfig& config,
                        std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& outOffsetMaps,
-                       NamespaceLayout& layout);
+                       NamespaceRemapper& remapper);
 
 // Caches the last namespace lookup for consecutive entries in the same batch.
 struct OffsetMapAligner {

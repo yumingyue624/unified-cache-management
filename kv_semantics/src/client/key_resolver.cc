@@ -47,27 +47,28 @@ std::uint32_t HashNamespace(std::string_view kvns)
     return XXH32(kvns.data(), kvns.size(), HASH_SEED_VALUE);
 }
 
-Status NamespaceLayout::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
+Status NamespaceRemapper::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
 {
-    if (swaGroups.empty()) { return Status::OK(); }
-    const auto it = swaGroups.find(entry.key.gnsid);
-    if (it == swaGroups.end()) { return Status::OK(); }
-    const auto& [targetGnsid, baseOffset, sourceSize] = it->second;
+    if (remapBySourceGnsid.empty()) { return Status::OK(); }
+    const auto it = remapBySourceGnsid.find(entry.key.gnsid);
+    if (it == remapBySourceGnsid.end()) { return Status::OK(); }
+    const auto& [targetGnsid, targetBaseOffset, sourceValueSize] = it->second;
     // A valid slice in the next group must not mask an out-of-bounds source offset.
-    if (entry.offset > sourceSize || entry.buffer.region.size > sourceSize - entry.offset) {
+    if (entry.offset > sourceValueSize ||
+        entry.buffer.region.size > sourceValueSize - entry.offset) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "buffer exceeds source namespace");
     }
     entry.key.gnsid = targetGnsid;
-    entry.offset += baseOffset;
+    entry.offset += targetBaseOffset;
     return Status::OK();
 }
 
-void NamespaceLayout::RemapGnsids(std::vector<ResolvedCacheKey>& keys) const
+void NamespaceRemapper::RemapGnsids(std::vector<ResolvedCacheKey>& keys) const
 {
-    if (swaGroups.empty()) { return; }
+    if (remapBySourceGnsid.empty()) { return; }
     for (auto& key : keys) {
-        const auto it = swaGroups.find(key.gnsid);
-        if (it != swaGroups.end()) { key.gnsid = it->second.targetGnsid; }
+        const auto it = remapBySourceGnsid.find(key.gnsid);
+        if (it != remapBySourceGnsid.end()) { key.gnsid = it->second.targetGnsid; }
     }
 }
 

@@ -535,10 +535,10 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
                                                   : ExpandSglangLayout(spec, modelConfig, plans);
 }
 
-Status BuildSwaGroupRanges(InferenceEngine engine, const KvModelConfig& cfg,
-                           const ModelGeometrySpec& spec, NamespaceLayout& layout)
+Status BuildSwaNamespaceRemaps(InferenceEngine engine, const KvModelConfig& cfg,
+                               const ModelGeometrySpec& spec, NamespaceRemapper& remapper)
 {
-    layout.swaGroups.clear();
+    remapper.remapBySourceGnsid.clear();
     const auto* geom = std::get_if<Dsv4GeometrySpec>(&spec.geometry);
     if (engine != InferenceEngine::VLLM_ASCEND || !geom || cfg.vllm.swaBoundedReplay) {
         return Status::OK();
@@ -559,10 +559,10 @@ Status BuildSwaGroupRanges(InferenceEngine engine, const KvModelConfig& cfg,
     for (std::size_t first = 0; first < layers; first += slots) {
         const auto count = std::min(slots, layers - first);
         const auto name = FormatNamespaceName(cfg.baseKvns, "group" + std::to_string(group++), 0);
-        const NamespaceLayout::SwaGroupRange range{target,
-                                                   static_cast<std::uint32_t>(first * sliceBytes),
-                                                   static_cast<std::uint32_t>(count * sliceBytes)};
-        if (!layout.swaGroups.emplace(HashNamespace(name), range).second) {
+        const NamespaceRemapper::NamespaceRemapEntry remap{
+            target, static_cast<std::uint32_t>(first * sliceBytes),
+            static_cast<std::uint32_t>(count * sliceBytes)};
+        if (!remapper.remapBySourceGnsid.emplace(HashNamespace(name), remap).second) {
             return Status::Error(StatusCode::INVALID_ARGUMENT,
                                  "conflicting source namespace: " + name);
         }
