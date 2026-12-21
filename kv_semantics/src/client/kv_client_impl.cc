@@ -127,8 +127,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto layoutStatus =
-        InitModelOffsetMaps(config, valueSizesByGnsid_, offsetMaps_, namespaceLayout_);
+    auto layoutStatus = InitModelLayout(config, valueSizesByGnsid_, offsetMaps_, namespaceLayout_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
@@ -207,7 +206,7 @@ Status KvClientImpl::Shutdown()
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
         valueSizesByGnsid_.clear();
-        namespaceLayout_.sources.clear();
+        namespaceLayout_.swaGroups.clear();
         offsetMaps_.clear();
         viewServer_.reset();
         transportConfigs_.clear();
