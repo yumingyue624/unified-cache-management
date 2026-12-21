@@ -238,6 +238,8 @@ client.namespace_value_sizes=default:4096
 
 如需启用偏移映射，请设置 `client.enable_offset_mapping=true`，参照 [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) 填写与推理引擎一致的模型参数，并将 `model.base_kvns` 设为 Mooncake 租户名。初始化时，KVClient 将每个 Slice 的起始偏移按 512 B 对齐，并据此计算各命名空间的容量。最后一个 Slice 的尾部不额外补齐。更换布局后，请勿复用旧缓存。
 
+在 vLLM-Ascend v0.30.0 上使用 GLM-5.2 或 GLM-5.3 时，`model.indexer_kv_dtype=int8` 对应 ModelSlim 混合布局。第 6 至 66 层中每隔 4 层的 Indexer 使用 INT8，其余活跃 Indexer（含 MTP）使用 16 位缓存。层号从 0 开始。若引擎使用统一的 BF16 Indexer，请设置 `model.indexer_kv_dtype=bf16`。自定义量化权重的分层布局必须与配置匹配。
+
 独立安装 SDK 后，可运行以下命令离线计算命名空间容量。工具读取推理引擎和模型参数，每行输出一条 `namespace:bytes`。计算前无需在客户端开启偏移映射。
 
 ```bash

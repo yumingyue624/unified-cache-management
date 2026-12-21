@@ -47,6 +47,8 @@ ModelGeometrySpec BuildGlmDsaSpec()
     spec.vllm.supportsLayerwise = true;
     spec.vllm.indexerLayerIndices = {0,  1,  2,  6,  10, 14, 18, 22, 26, 30, 34,
                                      38, 42, 46, 50, 54, 58, 62, 66, 70, 74};
+    spec.vllm.int8IndexerLayerIndices = {6,  10, 14, 18, 22, 26, 30, 34,
+                                         38, 42, 46, 50, 54, 58, 62, 66};
 
     spec.sglang.supportsDirectLinker = true;
     return spec;

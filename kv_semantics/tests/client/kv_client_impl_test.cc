@@ -1065,24 +1065,24 @@ TEST(KvClientImplTest, GlmBulkQueryStoreAndLoadUseTheSameLayout)
     ASSERT_TRUE(client->QueryAsync({key}, id, options).ok());
     ASSERT_TRUE(client->Wait(id, 1000, result).ok());
     ASSERT_TRUE(result.queryResult.has_value());
-    EXPECT_EQ(result.queryResult->valueSizes, std::vector<std::size_t>{6898944U});
+    EXPECT_EQ(result.queryResult->valueSizes, std::vector<std::size_t>{6979584U});
 
-    // Start at layer 1. The preceding 256-byte indexer scale needs 256 bytes of padding.
+    // Start at layer 7. The preceding 256-byte indexer scale needs 256 bytes of padding.
     std::vector<std::byte> bytes(83968);
     MemoryRegion region{MemoryType::HOST, reinterpret_cast<uintptr_t>(bytes.data()), bytes.size()};
     std::vector<RegisteredMemory> memory;
     ASSERT_TRUE(client->RegisterRegions({region}, memory).ok());
     ASSERT_EQ(memory.size(), 1U);
     const Buffer buffer{memory[0].region, memory[0].handle};
-    const KVBuffer slice{key, buffer, 100608};
+    const KVBuffer slice{key, buffer, 702720};
     ASSERT_TRUE(client->StoreAsync({slice}, id, options).ok());
     ASSERT_TRUE(client->Wait(id, 1000, result).ok());
     ASSERT_EQ(state->submittedEntries.size(), 1U);
-    EXPECT_EQ(state->submittedEntries.front().offset, 100864U);
+    EXPECT_EQ(state->submittedEntries.front().offset, 702976U);
     ASSERT_TRUE(client->LoadAsync({slice}, id, options).ok());
     ASSERT_TRUE(client->Wait(id, 1000, result).ok());
     ASSERT_EQ(state->submittedEntries.size(), 1U);
-    EXPECT_EQ(state->submittedEntries.front().offset, 100864U);
+    EXPECT_EQ(state->submittedEntries.front().offset, 702976U);
     ASSERT_TRUE(client->Shutdown().ok());
 }
 
@@ -2559,17 +2559,22 @@ TEST(KvClientImplTest, StringKeysUseXxh64WithAsuSeedAndLittleEndianEncoding)
     }
 }
 
-TEST(KvClientImplTest, BinaryKeysPreserveBytesAndUseTheConfiguredNamespace)
+TEST(KvClientImplTest, BinaryKeysPreserveBytesAndUseRequestNamespaceOrConfiguredDefault)
 {
     const BinaryKey bytes{std::byte{1}, std::byte{2}, std::byte{3}};
     for (auto engine :
          {InferenceEngine::GENERIC, InferenceEngine::VLLM_ASCEND, InferenceEngine::SGLANG}) {
         auto resolver = CreateDefaultKeyResolver({engine}, 6);
-        for (const auto* kvns : {"", "tenant"}) {
+        for (const auto& [kvns, gnsid] : std::vector<std::pair<std::string, std::uint32_t>>{
+                 {"",       6U         },
+                 {"tenant", 463994117U },
+                 {"100",    3487791290U},
+                 {"0100",   2281143408U}
+        }) {
             ResolvedCacheKey result;
             ASSERT_TRUE(resolver->Resolve(CacheKey::FromBytes(bytes), kvns, result).ok());
             EXPECT_EQ(result.keyBytes, bytes);
-            EXPECT_EQ(result.gnsid, 6U);
+            EXPECT_EQ(result.gnsid, gnsid);
         }
     }
     EXPECT_EQ(BaseNamespaceGnsid(""), 0xa3316a09U);
@@ -2672,6 +2677,12 @@ TEST(KvClientImplTest, BinaryRequestsUseTheNamespaceFromTransportConfig)
     ASSERT_TRUE(client->Wait(task, 100, result).ok());
     ASSERT_EQ(state->submittedNamespaceGroups.size(), 1U);
     EXPECT_EQ(state->submittedNamespaceGroups[0].first, 6U);
+
+    state->submittedNamespaceGroups.clear();
+    ASSERT_TRUE(client->QueryAsync({MakeCacheKey("k1")}, task, IoOptions{"100", {}}).ok());
+    ASSERT_TRUE(client->Wait(task, 100, result).ok());
+    ASSERT_EQ(state->submittedNamespaceGroups.size(), 1U);
+    EXPECT_EQ(state->submittedNamespaceGroups[0].first, 3487791290U);
 }
 
 TEST(KvClientImplTest, EveryOperationUsesPerKeyNamespacesAndPreservesCallerOffsets)
