@@ -99,6 +99,7 @@ Status InitModelLayout(const KvClientConfig& config, NamespaceLayout& layout,
 Status OffsetMapAligner::AlignEntry(std::uint32_t gnsid, std::uint32_t& offset,
                                     std::uint64_t length)
 {
+    if (offsetMaps.empty()) { return Status::OK(); }
     if (gnsid != lastGnsid) {
         const auto nsIt = offsetMaps.find(gnsid);
         if (nsIt == offsetMaps.end()) {
