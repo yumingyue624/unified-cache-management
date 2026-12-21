@@ -53,9 +53,6 @@ kv::Status LoadToolConfig(const std::string& path, kv::KvClientConfig& config)
         if (key == "inference.engine") {
             auto status = kv::ParseInferenceEngine(value, config.keyResolution.engine);
             if (!status.ok()) { config.keyResolution.engine = kv::InferenceEngine::GENERIC; }
-        } else if (key == "client.offset_alignment") {
-            auto status = kv::ParseOffsetAlignment(value, config.offsetAlignmentBytes);
-            if (!status.ok()) { return status; }
         } else if (key.rfind("model.", 0) == 0) {
             config.attrs[key] = value;
         }
@@ -82,7 +79,7 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
                 "duplicate namespace or hash collision: " + plan.namespaceName);
         }
         std::size_t bytes = 0;
-        status = kv::ComputeNamespaceSize(plan, config.offsetAlignmentBytes, bytes);
+        status = kv::ComputeNamespaceSize(plan, bytes);
         if (!status.ok()) { return status; }
         ordered.emplace_back(plan.namespaceName, bytes);
     }

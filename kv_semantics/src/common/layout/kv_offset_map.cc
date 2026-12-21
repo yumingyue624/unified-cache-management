@@ -29,7 +29,7 @@ namespace kv {
 
 namespace {
 
-Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32_t alignment,
+Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans,
                        std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid)
 {
     if (plans.empty()) {
@@ -51,7 +51,7 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
                                      "' vs '" + dup->second.namespaceName + "'");
         }
 
-        auto status = ComputeNamespaceSize(plan, alignment, entryMap.valueSizeBytes, &offsets);
+        auto status = ComputeNamespaceSize(plan, entryMap.valueSizeBytes, &offsets);
         if (!status.ok()) { return status; }
         entryMap.offsetMap.reserve(offsets.size());
         std::uint32_t rawOffset = 0;
@@ -72,14 +72,13 @@ Status BuildOffsetMaps(const std::vector<NamespaceSlicePlan>& plans, std::uint32
 }  // namespace
 
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
                            NamespaceMappings& namespaceMappings)
 {
     std::vector<NamespaceSlicePlan> plans;
     auto status = ComputeModelLayout(engine, modelConfig, plans);
     if (!status.ok()) { return status; }
-    status = BuildOffsetMaps(plans, offsetAlignmentBytes, offsetMapsByGnsid);
+    status = BuildOffsetMaps(plans, offsetMapsByGnsid);
     if (!status.ok()) { return status; }
 
     namespaceMappings.clear();
@@ -123,8 +122,7 @@ Status InitModelOffsetMaps(const KvClientConfig& config,
     KvModelConfig model;
     auto status = BuildModelConfigFromAttrs(config.attrs, config.keyResolution.engine, model);
     if (!status.ok()) { return status; }
-    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, config.offsetAlignmentBytes,
-                                 outOffsetMaps, mappings);
+    status = ComputeKvOffsetMaps(config.keyResolution.engine, model, outOffsetMaps, mappings);
     if (!status.ok()) { return status; }
     for (const auto& [gnsid, nsMap] : outOffsetMaps) {
         valueSizesByGnsid.emplace(gnsid, nsMap.logicalSizeBytes);

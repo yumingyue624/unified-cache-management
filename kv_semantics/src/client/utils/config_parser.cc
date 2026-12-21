@@ -41,15 +41,6 @@ Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine)
     return Status::OK();
 }
 
-Status ParseOffsetAlignment(const std::string& value, std::uint32_t& alignmentBytes)
-{
-    if (!TryParseConfigInteger(value, alignmentBytes)) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "invalid offset alignment in bytes: " + value);
-    }
-    return Status::OK();
-}
-
 Status ParseNamespaceValueSizes(const std::string& value,
                                 std::unordered_map<std::string, std::size_t>& outSizes)
 {
