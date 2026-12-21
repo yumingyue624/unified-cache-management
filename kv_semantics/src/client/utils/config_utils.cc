@@ -192,9 +192,6 @@ Status KvClientConfig::LoadFromFile(const std::string& configPath, KvClientConfi
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "invalid client.enable_offset_mapping: " + value);
             }
-        } else if (key == "client.offset_alignment") {
-            auto status = ParseOffsetAlignment(value, config.offsetAlignmentBytes);
-            if (!status.ok()) { return status; }
         } else if (key == "inference.engine") {
             auto status = ParseInferenceEngine(value, config.keyResolution.engine);
             if (!status.ok()) {

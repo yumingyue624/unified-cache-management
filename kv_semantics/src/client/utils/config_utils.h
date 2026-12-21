@@ -30,7 +30,6 @@
 namespace kv {
 
 Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine);
-Status ParseOffsetAlignment(const std::string& value, std::uint32_t& alignmentBytes);
 
 bool TryParseAsuInfoKey(const std::string& key, NodeId& nodeId);
 bool TryGetTransportAttrKey(const std::string& key, std::string& attrKey);

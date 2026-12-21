@@ -22,7 +22,6 @@
  * SOFTWARE.
  * */
 #include "config_utils.h"
-#include "parser_common.h"
 
 namespace kv {
 
@@ -37,15 +36,6 @@ Status ParseInferenceEngine(const std::string& value, InferenceEngine& engine)
     } else {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "Unrecognized inference.engine='" + value + "'");
-    }
-    return Status::OK();
-}
-
-Status ParseOffsetAlignment(const std::string& value, std::uint32_t& alignmentBytes)
-{
-    if (!TryParseConfigInteger(value, alignmentBytes)) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT,
-                             "invalid offset alignment in bytes: " + value);
     }
     return Status::OK();
 }

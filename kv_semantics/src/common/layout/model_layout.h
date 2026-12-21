@@ -53,7 +53,7 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
                           std::vector<NamespaceSlicePlan>& plans);
 
 // Aligns each slice start and returns the byte size without trailing padding.
-Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::uint32_t alignment,
-                            std::size_t& valueSize, std::vector<std::uint32_t>& sliceOffsets);
+Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::size_t& valueSize,
+                            std::vector<std::uint32_t>& sliceOffsets);
 
 }  // namespace kv
