@@ -37,7 +37,6 @@
 namespace kv::test {
 namespace {
 
-constexpr std::uint32_t kTestOffsetAlignment = 512;
 
 KvModelConfig MakeGlm52VllmConfig(bool useLayerwise)
 {
@@ -104,20 +103,18 @@ std::vector<std::uint32_t> GlmVllmSlices(std::uint32_t first, std::uint32_t last
     return lengths;
 }
 
-TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesSliceOffsetsWithAndWithoutPadding)
+TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesPaddedSliceOffsets)
 {
     const NamespaceSlicePlan plan{"ns", {256, 1024, 17}};
-    for (const auto alignment : {0U, 512U, 1024U}) {
-        std::size_t bytes = 0;
-        ASSERT_TRUE(ComputeNamespaceSize(plan, alignment, bytes).ok());
-        std::vector<std::uint32_t> offsets;
-        std::size_t withOffsets = 0;
-        ASSERT_TRUE(ComputeNamespaceSize(plan, alignment, withOffsets, &offsets).ok());
-        EXPECT_EQ(bytes, withOffsets);
-        ASSERT_EQ(offsets.size(), 3U);
-        EXPECT_EQ(offsets[1], alignment == 0 ? 256U : alignment);
-        EXPECT_EQ(bytes, (alignment == 0 ? 256U : alignment) + 1024U + 17U);
-    }
+    std::size_t bytes = 0;
+    ASSERT_TRUE(ComputeNamespaceSize(plan, bytes).ok());
+    std::vector<std::uint32_t> offsets;
+    std::size_t withOffsets = 0;
+    ASSERT_TRUE(ComputeNamespaceSize(plan, withOffsets, &offsets).ok());
+    EXPECT_EQ(bytes, withOffsets);
+    ASSERT_EQ(offsets.size(), 3U);
+    EXPECT_EQ(offsets[1], 512U);
+    EXPECT_EQ(bytes, 512U + 1024U + 17U);
 }
 
 TEST(KvOffsetMapTest, ParsesDeviceAndRejectsInvalidCommonOptionsBeforeLayout)
@@ -195,8 +192,8 @@ TEST(KvOffsetMapTest, VllmDefaultsToBulkUnlessLayerwiseIsEnabled)
 TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
-    const auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(true),
-                                            kTestOffsetAlignment, mapsByGnsid);
+    const auto status =
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(true), mapsByGnsid);
     ASSERT_TRUE(status.ok()) << status.message;
     ASSERT_EQ(mapsByGnsid.size(), 1U);
 
@@ -247,9 +244,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     auto ppCfg = MakeGlm52VllmConfig(true);
     ppCfg.ppSize = 2;
     ppCfg.ppLayerCounts = {42, 36};
-    ASSERT_TRUE(
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, ppCfg, kTestOffsetAlignment, mapsByGnsid)
-            .ok());
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, ppCfg, mapsByGnsid).ok());
     ASSERT_EQ(mapsByGnsid.size(), 2U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_pp0")).namespaceName, "tenant-a_pp0");
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_pp0")).valueSizeBytes, 3729408U);
@@ -264,9 +259,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendLayerwiseMatchesExactLayout)
     auto pp4Cfg = MakeGlm52VllmConfig(true);
     pp4Cfg.ppSize = 4;
     pp4Cfg.ppLayerCounts = {19, 20, 20, 19};
-    ASSERT_TRUE(
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, pp4Cfg, kTestOffsetAlignment, mapsByGnsid)
-            .ok());
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, pp4Cfg, mapsByGnsid).ok());
     ASSERT_EQ(mapsByGnsid.size(), 4U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_pp0")).namespaceName, "tenant-a_pp0");
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_pp0")).offsetMap.size(), 19U + 7U * 2U);
@@ -299,9 +292,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     // BF16 main KV with explicit int8 indexer: two main slices (131,072 + 16,384) + int8 indexer.
     auto bf16Cfg = MakeGlm52VllmConfig(true);
     bf16Cfg.kvCacheDtype = CacheDtype::BF16;
-    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, bf16Cfg, kTestOffsetAlignment,
-                                    mapsByGnsid)
-                    .ok());
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, bf16Cfg, mapsByGnsid).ok());
     ASSERT_EQ(mapsByGnsid.size(), 1U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.size(), 198U);  // 78*2 + 21*2
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.at(0U).expectedLength, 131072U);
@@ -315,9 +306,8 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     // matching vllm-ascend v0.30.0 unquantized GLM-5.2/5.3 default.
     auto bf16DefaultIdx = bf16Cfg;
     bf16DefaultIdx.indexerKvDtype = CacheDtype::UNSPECIFIED;
-    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, bf16DefaultIdx,
-                                    kTestOffsetAlignment, mapsByGnsid)
-                    .ok());
+    ASSERT_TRUE(
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, bf16DefaultIdx, mapsByGnsid).ok());
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.size(), 177U);  // 78*2 + 21*1
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.at(147456U).expectedLength,
               32768U);
@@ -328,17 +318,13 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBf16DtypesAndMtp)
     int8Fp8Cfg.kvCacheDtype = CacheDtype::INT8;
     int8Fp8Cfg.indexerKvDtype = CacheDtype::FP8;
     int8Fp8Cfg.vllm.deviceType = AscendDeviceType::A5;
-    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, int8Fp8Cfg, kTestOffsetAlignment,
-                                    mapsByGnsid)
-                    .ok());
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, int8Fp8Cfg, mapsByGnsid).ok());
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.at(100352U).expectedLength, 512U);
 
     // MTP layer (1 extra layer with active indexer) at PP=1 -> tenant-a (vllm-ascend v0.30.0).
     auto mtpCfg = MakeGlm52VllmConfig(true);
     mtpCfg.mtpLayers = 1;
-    ASSERT_TRUE(
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, mtpCfg, kTestOffsetAlignment, mapsByGnsid)
-            .ok());
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, mtpCfg, mapsByGnsid).ok());
     ASSERT_EQ(mapsByGnsid.size(), 1U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).namespaceName, "tenant-a");
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).offsetMap.size(), 123U);
@@ -350,9 +336,7 @@ TEST(KvOffsetMapTest, QuantizedGlmSeparatesMainAndIndexerFormats)
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
     auto cfg = MakeGlm52VllmConfig(true);
     cfg.indexerKvDtype = CacheDtype::UNSPECIFIED;
-    auto compute = [&] {
-        return ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg, 512, maps);
-    };
+    auto compute = [&] { return ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg, maps); };
     EXPECT_EQ(compute().code, StatusCode::INVALID_ARGUMENT);
     cfg.name = "glm-5.3";
     cfg.kvCacheDtype = CacheDtype::FP8;
@@ -414,8 +398,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
     const auto status =
-        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(false),
-                            kTestOffsetAlignment, mapsByGnsid);
+        ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, MakeGlm52VllmConfig(false), mapsByGnsid);
     ASSERT_TRUE(status.ok()) << status.message;
     ASSERT_EQ(mapsByGnsid.size(), 1U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_group0_pp0")).namespaceName,
@@ -426,9 +409,7 @@ TEST(KvOffsetMapTest, Glm52VllmAscendBulkUsesGroupAndPpNamespace)
     // layerwise_max_transfer_bytes is invalid on bulk mode.
     auto badBulk = MakeGlm52VllmConfig(false);
     badBulk.vllm.layerwiseMaxTransferBytes = 65536U;
-    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badBulk, kTestOffsetAlignment,
-                                  mapsByGnsid)
-                  .code,
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, badBulk, mapsByGnsid).code,
               StatusCode::INVALID_ARGUMENT);
 }
 
@@ -441,8 +422,7 @@ TEST(KvOffsetMapTest, GlmSfaMultiPageBlocksKeepSeparateTensors)
             cfg.blockSize = 256;
             cfg.kvCacheDtype = CacheDtype::BF16;
             std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-            const auto status =
-                ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg, kTestOffsetAlignment, maps);
+            const auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, cfg, maps);
             ASSERT_TRUE(status.ok()) << status.message;
             ASSERT_EQ(maps.size(), 1U);
             ExpectSlices(maps, layerwise ? "tenant-a" : "tenant-a_group0_pp0",
@@ -455,8 +435,7 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
 {
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
     auto cfg = MakeGlm52SglangConfig();
-    auto status =
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment, mapsByGnsid);
+    auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, mapsByGnsid);
     ASSERT_TRUE(status.ok()) << status.message;
     ASSERT_EQ(mapsByGnsid.size(), 3U);
     ExpectSlices(mapsByGnsid, "tenant-a", {4096});
@@ -482,8 +461,7 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
     for (const auto backend : {SglangAttentionBackend::FLASHMLA_KV, SglangAttentionBackend::TRTLLM,
                                SglangAttentionBackend::TILELANG}) {
         cfg.sglang.attentionBackend = backend;
-        status =
-            ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment, mapsByGnsid);
+        status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, mapsByGnsid);
         ASSERT_TRUE(status.ok()) << status.message;
         ASSERT_EQ(mapsByGnsid.size(), 3U);
         const std::uint32_t mainBytes =
@@ -492,34 +470,27 @@ TEST(KvOffsetMapTest, Glm52SglangDirectLinkerFlashMlaTrtllmAndStrictValidation)
         ExpectSlices(mapsByGnsid, "tenant-a_indexer_pp0", std::vector<std::uint32_t>(78, 8448));
     }
     cfg.sglang.attentionBackend = SglangAttentionBackend::FLASHMLA_MEGA;
-    EXPECT_EQ(
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment, mapsByGnsid).code,
-        StatusCode::UNSUPPORTED);
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, mapsByGnsid).code,
+              StatusCode::UNSUPPORTED);
     cfg.sglang.attentionBackend = SglangAttentionBackend::TRTLLM;
 
     // sglang v0.5.23 IndexKeyCache for GLM DSA does not support FP4 indexer (132 B/tok only).
     auto badFp4Idx = cfg;
     badFp4Idx.indexerKvDtype = CacheDtype::FP4;
-    EXPECT_EQ(
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, badFp4Idx, kTestOffsetAlignment, mapsByGnsid)
-            .code,
-        StatusCode::UNSUPPORTED);
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, badFp4Idx, mapsByGnsid).code,
+              StatusCode::UNSUPPORTED);
 
     // sglang v0.5.23 CUDA DSA physical page size must be 64 (rejects vLLM's 128).
     auto badBlockSize = MakeGlm52SglangConfig();
     badBlockSize.blockSize = 128;
-    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, badBlockSize, kTestOffsetAlignment,
-                                  mapsByGnsid)
-                  .code,
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, badBlockSize, mapsByGnsid).code,
               StatusCode::INVALID_ARGUMENT);
 
     // Explicit SGLang PP=4 partition: [19, 19, 20, 20] layers across pp0..pp3.
     auto ppCfg = MakeGlm52SglangConfig();
     ppCfg.ppSize = 4;
     ppCfg.ppLayerCounts = {19, 19, 20, 20};
-    ASSERT_TRUE(
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, ppCfg, kTestOffsetAlignment, mapsByGnsid)
-            .ok());
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, ppCfg, mapsByGnsid).ok());
     ASSERT_EQ(mapsByGnsid.size(), 9U);
     ExpectSlices(mapsByGnsid, "tenant-a", {4096});
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).namespaceName, "tenant-a_k_pp0");
@@ -539,8 +510,7 @@ TEST(KvOffsetMapTest, Glm52SglangPackedMtpHeterogeneousDraft)
     cfg.sglang.draftKvDtype = CacheDtype::BF16;  // 1,152 B/tok * 64 = 73,728 B appended to _k_pp0.
 
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
-    const auto status =
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment, mapsByGnsid);
+    const auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, mapsByGnsid);
     ASSERT_TRUE(status.ok()) << status.message;
     ASSERT_EQ(mapsByGnsid.size(), 3U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).offsetMap.size(), 79U);
@@ -559,9 +529,8 @@ TEST(KvOffsetMapTest, Glm52SglangPackedMtpHeterogeneousDraft)
     ExpectSlices(mapsByGnsid, "tenant-a_indexer_pp0", std::vector<std::uint32_t>(79, 8448));
 
     cfg.mtpLayers = 2;
-    EXPECT_EQ(
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, kTestOffsetAlignment, mapsByGnsid).code,
-        StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, mapsByGnsid).code,
+              StatusCode::INVALID_ARGUMENT);
 }
 
 TEST(KvOffsetMapTest, Glm53ReusesDsaExpandersViaDataOnly)
@@ -569,8 +538,7 @@ TEST(KvOffsetMapTest, Glm53ReusesDsaExpandersViaDataOnly)
     auto vllmCfg = MakeGlm52VllmConfig(true);
     vllmCfg.name = "glm-5.3";
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> mapsByGnsid;
-    auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmCfg, kTestOffsetAlignment,
-                                      mapsByGnsid);
+    auto status = ComputeKvOffsetMaps(InferenceEngine::VLLM_ASCEND, vllmCfg, mapsByGnsid);
     ASSERT_TRUE(status.ok()) << status.message;
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a")).valueSizeBytes, 6904320U);
 
@@ -578,8 +546,7 @@ TEST(KvOffsetMapTest, Glm53ReusesDsaExpandersViaDataOnly)
 
     auto sglangCfg = MakeGlm52SglangConfig();
     sglangCfg.name = "glm-5.3";
-    status =
-        ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, kTestOffsetAlignment, mapsByGnsid);
+    status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, sglangCfg, mapsByGnsid);
     ASSERT_TRUE(status.ok()) << status.message;
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_k_pp0")).valueSizeBytes, 3274752U);
     EXPECT_EQ(mapsByGnsid.at(HashNamespace("tenant-a_indexer_pp0")).valueSizeBytes, 678656U);
@@ -594,14 +561,14 @@ TEST(KvOffsetMapTest, NamespaceSizeChecksProtocolLimits)
                   {
                       "ns", {1024, 0, 1024}
     },
-                  512, bytes)
+                  bytes)
                   .code,
               StatusCode::INVALID_ARGUMENT);
-    EXPECT_TRUE(ComputeNamespaceSize({"ns", {0xFFFFFFULL}}, 512, bytes).ok());
-    EXPECT_EQ(ComputeNamespaceSize({"ns", {0x1000000ULL}}, 512, bytes).code,
+    EXPECT_TRUE(ComputeNamespaceSize({"ns", {0xFFFFFFULL}}, bytes).ok());
+    EXPECT_EQ(ComputeNamespaceSize({"ns", {0x1000000ULL}}, bytes).code,
               StatusCode::INVALID_ARGUMENT);
     const std::vector<std::uint64_t> slices(257U, 0xFFF000ULL);
-    EXPECT_EQ(ComputeNamespaceSize({"ns", slices}, 512, bytes).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(ComputeNamespaceSize({"ns", slices}, bytes).code, StatusCode::INVALID_ARGUMENT);
 }
 
 TEST(KvOffsetMapTest, SglangRejectsConflictingStageNamespaces)
@@ -612,12 +579,12 @@ TEST(KvOffsetMapTest, SglangRejectsConflictingStageNamespaces)
     cfg.ppLayerCounts.assign(cfg.ppSize, 1);
     ASSERT_EQ(HashNamespace("tenant-725058_k_pp67"), HashNamespace("tenant-725058_indexer_pp6"));
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
-    const auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, 512, maps);
+    const auto status = ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, maps);
     EXPECT_EQ(status.code, StatusCode::INVALID_ARGUMENT);
     EXPECT_NE(status.message.find("gnsid collision"), std::string::npos);
 }
 
-TEST(KvOffsetMapTest, SglangPreservesPlanOrderAndUsesConfiguredAlignment)
+TEST(KvOffsetMapTest, SglangPreservesPlanOrderAndAlignsSliceStarts)
 {
     const auto cfg = MakeGlm52SglangConfig();
     std::vector<NamespaceSlicePlan> plans;
@@ -628,13 +595,11 @@ TEST(KvOffsetMapTest, SglangPreservesPlanOrderAndUsesConfiguredAlignment)
     EXPECT_EQ(plans[2].namespaceName, "tenant-a");
     std::unordered_map<std::uint32_t, NamespaceOffsetMap> maps;
     const auto id = HashNamespace("tenant-a_indexer_pp0");
-    for (const auto alignment : {0U, 1024U}) {
-        ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, alignment, maps).ok());
-        const auto& indexer = maps.at(id);
-        const auto stride = alignment == 0 ? 8448U : 9216U;
-        EXPECT_EQ(indexer.offsetMap.at(8448U).asuOffset, stride);
-        EXPECT_EQ(indexer.valueSizeBytes, 77U * stride + 8448U);
-    }
+    ASSERT_TRUE(ComputeKvOffsetMaps(InferenceEngine::SGLANG, cfg, maps).ok());
+    const auto& indexer = maps.at(id);
+    const auto stride = 8704U;
+    EXPECT_EQ(indexer.offsetMap.at(8448U).asuOffset, stride);
+    EXPECT_EQ(indexer.valueSizeBytes, 77U * stride + 8448U);
 }
 
 }  // namespace
