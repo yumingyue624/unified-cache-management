@@ -32,7 +32,7 @@
 
 namespace kv {
 
-struct NamespaceLayout;
+struct NamespaceRemapper;
 
 // The wire protocol reserves 24 bits for each slice length.
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
@@ -47,8 +47,8 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
                           const ModelGeometrySpec& spec, std::vector<NamespaceSlicePlan>& plans);
 
 // Group offsets are logical byte ranges in the shared SWA object.
-Status BuildSwaGroupRanges(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           const ModelGeometrySpec& spec, NamespaceLayout& layout);
+Status BuildSwaNamespaceRemaps(InferenceEngine engine, const KvModelConfig& modelConfig,
+                               const ModelGeometrySpec& spec, NamespaceRemapper& remapper);
 
 // Aligns each slice start and returns the byte size without trailing padding.
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::size_t& valueSize,
