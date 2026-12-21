@@ -48,10 +48,9 @@ struct NamespaceOffsetMap {
     std::unordered_map<std::uint32_t, OffsetMapEntry> offsetMap;
 };
 
-// Builds one offset map per namespace, keyed by GNSID. Zero alignment preserves raw offsets.
+// Builds one offset map per namespace, keyed by GNSID.
 // For merged namespaces, source ranges use offsets before alignment.
 Status ComputeKvOffsetMaps(InferenceEngine engine, const KvModelConfig& modelConfig,
-                           std::uint32_t offsetAlignmentBytes,
                            std::unordered_map<std::uint32_t, NamespaceOffsetMap>& offsetMapsByGnsid,
                            NamespaceMappings& namespaceMappings);
 
