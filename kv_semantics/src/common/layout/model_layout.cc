@@ -156,27 +156,31 @@ void ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
 {
     std::vector<std::uint64_t> mainKvBytesPerToken;
     ComputeVllmDsaMainKvBytesPerToken(geom, cfg.kvCacheDtype, mainKvBytesPerToken);
-    std::uint64_t idxKPerTok = 0;
-    std::uint64_t idxScalePerTok = 0;
-    ComputeVllmDsaIndexerBytesPerToken(geom, cfg.indexerKvDtype, idxKPerTok, idxScalePerTok);
-
     const auto ranges = SplitLayersByPp(spec.numHiddenLayers, cfg.ppLayerCounts);
 
     const auto activeIndexerLayers = BuildActiveIndexerLayerSet(spec.numHiddenLayers, spec.vllm);
-    const std::uint64_t idxKSliceBytes = idxKPerTok * cfg.blockSize;
-    const std::uint64_t idxScaleSliceBytes = idxScalePerTok * cfg.blockSize;
+    const auto& int8Layers = spec.vllm.int8IndexerLayerIndices;
     const std::uint64_t maxBytes = cfg.vllm.layerwiseMaxTransferBytes;
 
     // Ascend SFA allocates each component separately, including for multi-page blocks.
-    auto appendLayerSlices = [&](bool hasIndexer, std::vector<std::uint64_t>& outSlices) {
+    auto appendLayerSlices = [&](std::uint32_t layer, std::vector<std::uint64_t>& outSlices) {
         for (const auto bytesPerToken : mainKvBytesPerToken) {
             AppendTransferSlices(bytesPerToken * cfg.blockSize, maxBytes, outSlices);
         }
-        if (hasIndexer) {
-            AppendTransferSlices(idxKSliceBytes, maxBytes, outSlices);
-            if (idxScaleSliceBytes > 0) {
-                AppendTransferSlices(idxScaleSliceBytes, maxBytes, outSlices);
-            }
+        if (layer < spec.numHiddenLayers && activeIndexerLayers.count(layer) == 0) { return; }
+
+        // vLLM-Ascend keeps unquantized indexers (including MTP) in the model dtype.
+        auto dtype = cfg.indexerKvDtype;
+        if (dtype == CacheDtype::INT8 &&
+            !std::binary_search(int8Layers.begin(), int8Layers.end(), layer)) {
+            dtype = CacheDtype::BF16;
+        }
+        std::uint64_t kBytes = 0;
+        std::uint64_t scaleBytes = 0;
+        ComputeVllmDsaIndexerBytesPerToken(geom, dtype, kBytes, scaleBytes);
+        AppendTransferSlices(kBytes * cfg.blockSize, maxBytes, outSlices);
+        if (scaleBytes > 0) {
+            AppendTransferSlices(scaleBytes * cfg.blockSize, maxBytes, outSlices);
         }
     };
 
@@ -187,14 +191,13 @@ void ExpandVllmDsa(const ModelGeometrySpec& spec, const DsaGeometrySpec& geom,
 
         const LayerRange range = ranges[ppRank];
         for (std::uint32_t layer = range.start; layer < range.end; ++layer) {
-            const bool hasIndexer = activeIndexerLayers.find(layer) != activeIndexerLayers.end();
-            appendLayerSlices(hasIndexer, plan.sliceLengths);
+            appendLayerSlices(layer, plan.sliceLengths);
         }
         // MTP/draft layers reside on the last PP stage and always include an active indexer
         // (patch_deepseek_v2.py::_should_skip_indexer_init returns False for MTP layers).
         if (ppRank + 1 == cfg.ppSize) {
             for (std::uint32_t mtp = 0; mtp < cfg.mtpLayers; ++mtp) {
-                appendLayerSlices(/*hasIndexer=*/true, plan.sliceLengths);
+                appendLayerSlices(spec.numHiddenLayers + mtp, plan.sliceLengths);
             }
         }
         outPlans.emplace_back(std::move(plan));
