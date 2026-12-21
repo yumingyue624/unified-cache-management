@@ -1065,24 +1065,24 @@ TEST(KvClientImplTest, GlmBulkQueryStoreAndLoadUseTheSameLayout)
     ASSERT_TRUE(client->QueryAsync({key}, id, options).ok());
     ASSERT_TRUE(client->Wait(id, 1000, result).ok());
     ASSERT_TRUE(result.queryResult.has_value());
-    EXPECT_EQ(result.queryResult->valueSizes, std::vector<std::size_t>{6898944U});
+    EXPECT_EQ(result.queryResult->valueSizes, std::vector<std::size_t>{6979584U});
 
-    // Start at layer 1. The preceding 256-byte indexer scale needs 256 bytes of padding.
+    // Start at layer 7. The preceding 256-byte indexer scale needs 256 bytes of padding.
     std::vector<std::byte> bytes(83968);
     MemoryRegion region{MemoryType::HOST, reinterpret_cast<uintptr_t>(bytes.data()), bytes.size()};
     std::vector<RegisteredMemory> memory;
     ASSERT_TRUE(client->RegisterRegions({region}, memory).ok());
     ASSERT_EQ(memory.size(), 1U);
     const Buffer buffer{memory[0].region, memory[0].handle};
-    const KVBuffer slice{key, buffer, 100608};
+    const KVBuffer slice{key, buffer, 702720};
     ASSERT_TRUE(client->StoreAsync({slice}, id, options).ok());
     ASSERT_TRUE(client->Wait(id, 1000, result).ok());
     ASSERT_EQ(state->submittedEntries.size(), 1U);
-    EXPECT_EQ(state->submittedEntries.front().offset, 100864U);
+    EXPECT_EQ(state->submittedEntries.front().offset, 702976U);
     ASSERT_TRUE(client->LoadAsync({slice}, id, options).ok());
     ASSERT_TRUE(client->Wait(id, 1000, result).ok());
     ASSERT_EQ(state->submittedEntries.size(), 1U);
-    EXPECT_EQ(state->submittedEntries.front().offset, 100864U);
+    EXPECT_EQ(state->submittedEntries.front().offset, 702976U);
     ASSERT_TRUE(client->Shutdown().ok());
 }
 

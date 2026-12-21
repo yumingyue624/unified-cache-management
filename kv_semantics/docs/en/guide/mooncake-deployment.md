@@ -236,6 +236,8 @@ client.namespace_value_sizes=default:4096
 
 Model offset mapping is disabled by default. When disabled, KVClient ignores `model.*`, preserves caller offsets and uses manually configured namespace sizes. Keep it disabled if the caller already aligns offsets. To compute namespace sizes and map offsets from the model layout, set `client.enable_offset_mapping=true` and supply the model settings.
 
+For GLM-5.2 and GLM-5.3 on vLLM-Ascend v0.30.0, `model.indexer_kv_dtype=int8` selects the mixed ModelSlim layout. Indexers at zero-based layers 6, 10, …, 66 use INT8. Other active indexers, including MTP, use 16-bit storage. Set `model.indexer_kv_dtype=bf16` for uniform BF16 indexers. Check that custom checkpoints match the selected layout.
+
 When mapping is enabled, KVClient aligns the start of each slice to 512 bytes. It adds no padding after the last slice.
 
 When enabling offset mapping, match the model settings in [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) to your engine configuration and set `model.base_kvns` to the Mooncake tenant name. KVClient computes namespace sizes at initialization. Do not reuse cached data after changing the layout.

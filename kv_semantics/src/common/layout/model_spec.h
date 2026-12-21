@@ -115,6 +115,8 @@ struct VllmEngineSpec {
     bool supportsLayerwise{false};
     // Explicit physical layer indices owning an active indexer (empty means all layers active).
     std::vector<std::uint32_t> indexerLayerIndices;
+    // ModelSlim layers with INT8_DYNAMIC indexer caches, in physical layer order.
+    std::vector<std::uint32_t> int8IndexerLayerIndices;
 };
 
 struct SglangEngineSpec {
