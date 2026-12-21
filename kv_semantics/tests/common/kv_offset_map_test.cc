@@ -39,7 +39,6 @@
 namespace kv::test {
 namespace {
 
-
 KvModelConfig MakeGlm52VllmConfig(bool useLayerwise)
 {
     KvModelConfig cfg;
@@ -107,7 +106,9 @@ std::vector<std::uint32_t> GlmVllmSlices(std::uint32_t first, std::uint32_t last
 
 TEST(KvOffsetMapTest, SizeOnlyCalculationMatchesPaddedSliceOffsets)
 {
-    const NamespaceSlicePlan plan{"ns", {256, 1024, 17}};
+    const NamespaceSlicePlan plan{
+        "ns", {256, 1024, 17}
+    };
     std::size_t bytes = 0;
     ASSERT_TRUE(ComputeNamespaceSize(plan, bytes).ok());
     std::vector<std::uint32_t> offsets;
@@ -641,8 +642,7 @@ TEST(KvOffsetMapTest, RejectsInvalidFinalAttributesDuringLayoutInitialization)
           "model.name=glm-5.2\nmodel.pp_size=2\n", "model.name=glm-5.2\nmodel.unknown=1\n"}) {
         std::ofstream(path) << "inference.engine=vllm_ascend\n" << fields;
         ASSERT_TRUE(KvClientConfig::LoadFromFile(path, cfg).ok());
-        EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps).code,
-                  StatusCode::INVALID_ARGUMENT)
+        EXPECT_EQ(InitModelOffsetMaps(cfg, sizes, maps).code, StatusCode::INVALID_ARGUMENT)
             << fields;
         EXPECT_TRUE(maps.empty());
     }
@@ -753,6 +753,11 @@ TEST(KvOffsetMapTest, InitWithoutModelKeepsManualNamespaceSizes)
     EXPECT_TRUE(maps.empty());
     ASSERT_EQ(sizes.size(), 1U);
     EXPECT_EQ(sizes.at(gnsid), 8192U);
+
+    OffsetMapAligner aligner{maps};
+    std::uint32_t offset = 512;
+    ASSERT_TRUE(aligner.AlignEntry(gnsid, offset, 4096).ok());
+    EXPECT_EQ(offset, 512U);
 }
 
 TEST(KvOffsetMapTest, FirstLookupAcceptsBothGnsidExtremes)
