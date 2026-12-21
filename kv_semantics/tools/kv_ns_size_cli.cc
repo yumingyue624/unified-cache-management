@@ -71,7 +71,6 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
     status = kv::ComputeModelLayout(engine, model, plans);
     if (!status.ok()) { return status; }
     std::unordered_set<std::uint32_t> emitted;
-    std::vector<std::uint32_t> offsets;
     for (const auto& plan : plans) {
         const auto id = kv::HashNamespace(plan.namespaceName);
         if (!emitted.insert(id).second) {
@@ -80,7 +79,7 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
                 "duplicate namespace or hash collision: " + plan.namespaceName);
         }
         std::size_t bytes = 0;
-        status = kv::ComputeNamespaceSize(plan, bytes, offsets);
+        status = kv::ComputeNamespaceSize(plan, bytes);
         if (!status.ok()) { return status; }
         ordered.emplace_back(plan.namespaceName, bytes);
     }

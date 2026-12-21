@@ -51,7 +51,7 @@ struct ResolvedKVBuffer {
     std::optional<std::uint32_t> mrKey;
 };
 
-// Source offsets and query sizes are logical bytes, independent of ASU alignment.
+// Source ranges use logical offsets before ASU alignment.
 struct NamespaceLayout {
     struct Mapping {
         std::uint32_t targetGnsid;
@@ -59,7 +59,6 @@ struct NamespaceLayout {
         std::uint32_t sourceSize;
     };
     std::unordered_map<std::uint32_t, Mapping> sources;
-    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid;
 
     Status RemapGnsidAndOffset(ResolvedKVBuffer& entry) const;
     void RemapGnsids(std::vector<ResolvedCacheKey>& keys) const;

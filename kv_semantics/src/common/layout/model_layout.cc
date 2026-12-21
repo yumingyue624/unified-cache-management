@@ -24,7 +24,6 @@
 #include "model_layout.h"
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -559,33 +558,24 @@ Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConf
 
 Status BuildNamespaceMappings(const std::vector<NamespaceSlicePlan>& plans, NamespaceLayout& layout)
 {
-    if (plans.empty()) {
-        return Status::Error(StatusCode::INVALID_ARGUMENT, "slice plan list cannot be empty");
-    }
-
     NamespaceLayout built;
-    auto& sizes = built.valueSizesByGnsid;
     for (const auto& plan : plans) {
+        if (plan.sources.empty()) { continue; }
         const auto target = HashNamespace(plan.namespaceName);
-        const auto bytes =
-            std::accumulate(plan.sliceLengths.begin(), plan.sliceLengths.end(), std::uint64_t{0});
-        if (bytes > kMaxProtocolOffset) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "logical size exceeds protocol limit: " + plan.namespaceName);
-        }
-        if (!sizes.emplace(target, bytes).second) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "gnsid collision or duplicate namespace: " + plan.namespaceName);
-        }
         for (const auto& source : plan.sources) {
-            const auto id = HashNamespace(source.namespaceName);
-            if (!sizes.emplace(id, source.sourceSize).second) {
+            if (source.baseOffset > kMaxProtocolOffset ||
+                source.sourceSize > kMaxProtocolOffset - source.baseOffset) {
+                return Status::Error(
+                    StatusCode::INVALID_ARGUMENT,
+                    "source range exceeds protocol limit: " + source.namespaceName);
+            }
+            const NamespaceLayout::Mapping mapping{target,
+                                                   static_cast<std::uint32_t>(source.baseOffset),
+                                                   static_cast<std::uint32_t>(source.sourceSize)};
+            if (!built.sources.emplace(HashNamespace(source.namespaceName), mapping).second) {
                 return Status::Error(StatusCode::INVALID_ARGUMENT,
                                      "conflicting source namespace: " + source.namespaceName);
             }
-            built.sources.emplace(
-                id, NamespaceLayout::Mapping{target, static_cast<std::uint32_t>(source.baseOffset),
-                                             static_cast<std::uint32_t>(source.sourceSize)});
         }
     }
     layout = std::move(built);
@@ -593,14 +583,16 @@ Status BuildNamespaceMappings(const std::vector<NamespaceSlicePlan>& plans, Name
 }
 
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::size_t& valueSize,
-                            std::vector<std::uint32_t>& sliceOffsets)
+                            std::vector<std::uint32_t>* sliceOffsets)
 {
     if (plan.namespaceName.empty() || plan.sliceLengths.empty()) {
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "namespace name and slice list must be non-empty");
     }
-    sliceOffsets.clear();
-    sliceOffsets.reserve(plan.sliceLengths.size());
+    if (sliceOffsets != nullptr) {
+        sliceOffsets->clear();
+        sliceOffsets->reserve(plan.sliceLengths.size());
+    }
     std::uint64_t offset = 0;
     for (std::size_t i = 0; i < plan.sliceLengths.size(); ++i) {
         const auto length = plan.sliceLengths[i];
@@ -609,7 +601,9 @@ Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::size_t& valueSi
                                  "slice length out of 24-bit protocol limit (1..0xFFFFFF) in '" +
                                      plan.namespaceName + "'");
         }
-        sliceOffsets.push_back(static_cast<std::uint32_t>(offset));
+        if (sliceOffsets != nullptr) {
+            sliceOffsets->push_back(static_cast<std::uint32_t>(offset));
+        }
         offset += i + 1 == plan.sliceLengths.size() ? length : AlignUp(length, kAlignmentBytes);
         if (offset > kMaxProtocolOffset) {
             return Status::Error(
