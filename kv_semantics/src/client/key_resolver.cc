@@ -47,8 +47,12 @@ std::uint32_t HashNamespace(std::string_view kvns)
     return XXH32(kvns.data(), kvns.size(), HASH_SEED_VALUE);
 }
 
-Status NamespaceMapping::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
+Status NamespaceLayout::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
 {
+    if (sources.empty()) { return Status::OK(); }
+    const auto it = sources.find(entry.key.gnsid);
+    if (it == sources.end()) { return Status::OK(); }
+    const auto& [targetGnsid, baseOffset, sourceSize] = it->second;
     // A valid slice in the next group must not mask an out-of-bounds source offset.
     if (entry.offset > sourceSize || entry.buffer.region.size > sourceSize - entry.offset) {
         return Status::Error(StatusCode::INVALID_ARGUMENT, "buffer exceeds source namespace");
@@ -56,6 +60,15 @@ Status NamespaceMapping::RemapGnsidAndOffset(ResolvedKVBuffer& entry) const
     entry.key.gnsid = targetGnsid;
     entry.offset += baseOffset;
     return Status::OK();
+}
+
+void NamespaceLayout::RemapKeys(std::vector<ResolvedCacheKey>& keys) const
+{
+    if (sources.empty()) { return; }
+    for (auto& key : keys) {
+        const auto it = sources.find(key.gnsid);
+        if (it != sources.end()) { key.gnsid = it->second.targetGnsid; }
+    }
 }
 
 namespace {

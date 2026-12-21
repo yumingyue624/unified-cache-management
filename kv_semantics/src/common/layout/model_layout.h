@@ -32,6 +32,8 @@
 
 namespace kv {
 
+struct NamespaceLayout;
+
 // The wire protocol reserves 24 bits for each slice length.
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
 
@@ -51,6 +53,10 @@ struct NamespaceSlicePlan {
 
 Status ComputeModelLayout(InferenceEngine engine, const KvModelConfig& modelConfig,
                           std::vector<NamespaceSlicePlan>& plans);
+
+// Build logical namespace sizes and group ranges before applying ASU padding.
+Status BuildNamespaceMappings(const std::vector<NamespaceSlicePlan>& plans,
+                              NamespaceLayout& layout);
 
 // Aligns each slice start and returns the byte size without trailing padding.
 Status ComputeNamespaceSize(const NamespaceSlicePlan& plan, std::size_t& valueSize,
