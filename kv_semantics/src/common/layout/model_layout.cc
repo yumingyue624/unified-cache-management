@@ -292,7 +292,6 @@ void ExpandVllmDsv4(const ModelGeometrySpec& spec, const Dsv4GeometrySpec& geom,
     }
     outPlans.emplace_back(std::move(mlaGroup));
 
-    if (cfg.vllm.swaBoundedReplay) { return; }
     NamespaceSlicePlan swa;
     swa.namespaceName = FormatNamespaceName(cfg.baseKvns, "swa", 0);
     swa.sliceLengths.assign(spec.numHiddenLayers + cfg.mtpLayers, VllmSwaSliceBytes(geom, cfg));
@@ -543,7 +542,7 @@ Status BuildSwaNamespaceRemaps(InferenceEngine engine, const KvModelConfig& cfg,
 {
     remapper.remapBySourceGnsid.clear();
     const auto* geom = std::get_if<Dsv4GeometrySpec>(&spec.geometry);
-    if (engine != InferenceEngine::VLLM_ASCEND || !geom || cfg.vllm.swaBoundedReplay) {
+    if (engine != InferenceEngine::VLLM_ASCEND || !geom) {
         return Status::OK();
     }
 
@@ -553,10 +552,8 @@ Status BuildSwaNamespaceRemaps(InferenceEngine engine, const KvModelConfig& cfg,
         return Status::Error(StatusCode::INVALID_ARGUMENT,
                              "SWA group range exceeds protocol limit");
     }
-    // Non-cacheable compressor state still occupies group 1 when present.
-    const bool hasState = std::any_of(geom->kvSources.begin(), geom->kvSources.end(),
-                                      [](const auto& src) { return src.compressRatio > 1U; });
-    auto group = hasState ? 2U : 1U;
+    // DeepSeek-V4.1-Flash reserves group 1 for non-cacheable compressor state.
+    auto group = 2U;
     const auto target = HashNamespace(FormatNamespaceName(cfg.baseKvns, "swa", 0));
     const auto slots = geom->kvSources.size();
     for (std::size_t first = 0; first < layers; first += slots) {
