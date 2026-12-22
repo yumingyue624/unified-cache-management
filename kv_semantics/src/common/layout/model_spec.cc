@@ -196,11 +196,6 @@ Status ValidateVllmOptions(const KvModelConfig& cfg, const ModelGeometrySpec& sp
     if (const auto* dsv4 = std::get_if<Dsv4GeometrySpec>(&spec.geometry)) {
         return ValidateVllmDsv4(cfg, *dsv4, spec.numHiddenLayers);
     }
-    if (cfg.vllm.swaBoundedReplay) {
-        return Status::Error(
-            StatusCode::INVALID_ARGUMENT,
-            "model.vllm.swa_bounded_replay is only supported for DeepSeek-V4.1-Flash");
-    }
     const auto* hybrid = std::get_if<HybridKdaDsaGeometrySpec>(&spec.geometry);
     const auto alignment = hybrid ? hybrid->VllmBlockAlignment() : kVllmKernelBlockSize;
     if (cfg.blockSize % alignment != 0) {

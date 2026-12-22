@@ -714,19 +714,6 @@ TEST(KvOffsetMapTest, VllmSwaGroupsShareOneKeyAndKeepRawOffsetsUntilAlignment)
         entry.offset -= 1;
         EXPECT_EQ(remapper.RemapGnsidAndOffset(entry).code, StatusCode::INVALID_ARGUMENT);
     }
-
-    cfg.attrs["model.vllm.swa_bounded_replay"] = "true";
-    ASSERT_TRUE(InitModelLayout(cfg, sizes, maps, remapper).ok());
-    EXPECT_TRUE(remapper.remapBySourceGnsid.empty());
-    ASSERT_EQ(sizes.size(), 1U);
-    EXPECT_EQ(sizes.count(HashNamespace("tenant-a_group0_pp0")), 1U);
-    OffsetMapAligner replayAligner{maps};
-    std::uint32_t offset = 0;
-    EXPECT_EQ(
-        replayAligner.AlignEntry(HashNamespace("tenant-a_group2_pp0"), offset, sliceBytes).code,
-        StatusCode::INVALID_ARGUMENT);
-    cfg.attrs["model.vllm.swa_bounded_replay"] = "invalid";
-    EXPECT_EQ(InitModelLayout(cfg, sizes, maps, remapper).code, StatusCode::INVALID_ARGUMENT);
 }
 
 TEST(KvOffsetMapTest, DeepSeekV41FlashVllmAscendAndSglangExactLayouts)

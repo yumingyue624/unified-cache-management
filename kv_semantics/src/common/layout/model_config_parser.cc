@@ -173,13 +173,6 @@ Status ParseModelConfigField(const std::string& key, const std::string& val,
     }
 
     // vLLM-Ascend exclusive model.vllm.* keys.
-    if (key == "model.vllm.swa_bounded_replay") {
-        if (!TryParseConfigBool(val, modelConfig.vllm.swaBoundedReplay)) {
-            return Status::Error(StatusCode::INVALID_ARGUMENT,
-                                 "invalid model.vllm.swa_bounded_replay: " + val);
-        }
-        return Status::OK();
-    }
     if (key == "model.vllm.device_type") {
         return ParseEnum(key, val, kAscendDeviceTypes, modelConfig.vllm.deviceType);
     }
