@@ -112,10 +112,14 @@ const ModelGeometrySpec* GetModelSpec(std::string_view name)
 }
 
 bool Is16BitCache(CacheDtype dtype)
-{ return dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16; }
+{
+    return dtype == CacheDtype::BF16 || dtype == CacheDtype::FP16;
+}
 
 bool IsSglangFp8(CacheDtype dtype)
-{ return dtype == CacheDtype::FP8 || dtype == CacheDtype::FP8_E4M3; }
+{
+    return dtype == CacheDtype::FP8 || dtype == CacheDtype::FP8_E4M3;
+}
 
 Status ValidateVllmDsa(const KvModelConfig& cfg)
 {
@@ -379,7 +383,9 @@ Status ValidateModelOptions(InferenceEngine engine, const KvModelConfig& modelCo
 }  // namespace
 
 std::uint32_t HybridKdaDsaGeometrySpec::VllmBlockAlignment() const
-{ return std::lcm(kVllmKernelBlockSize, indexKpool * 16U); }
+{
+    return std::lcm(kVllmKernelBlockSize, indexKpool * 16U);
+}
 
 Status ResolveModelSpec(InferenceEngine engine, const KvModelConfig& modelConfig,
                         const ModelGeometrySpec*& outSpec)
