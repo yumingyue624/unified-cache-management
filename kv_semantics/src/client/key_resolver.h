@@ -52,7 +52,8 @@ struct ResolvedKVBuffer {
 };
 
 // Source ranges use logical offsets before ASU alignment.
-struct NamespaceRemapper {
+class NamespaceRemapper {
+public:
     struct NamespaceRemapEntry {
         std::uint32_t targetGnsid;
         std::uint32_t targetBaseOffset;
