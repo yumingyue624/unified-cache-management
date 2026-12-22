@@ -243,7 +243,7 @@ When enabling offset mapping, match the model settings in [kv_test_aicpu.conf](.
 To calculate namespace sizes offline, run the following command after installing the standalone SDK. The tool reads the engine and model settings and prints one `namespace:bytes` line per namespace. It can run before you enable offset mapping on the client.
 
 ```bash
-"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"
+"$CODE_ROOT/install/bin/kv_ns_size_tool" --config "$SDK_CONFIG"
 ```
 
 ## 5. Enabling ExternalStore and Starting the Service

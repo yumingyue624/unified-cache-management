@@ -241,7 +241,7 @@ client.namespace_value_sizes=default:4096
 独立安装 SDK 后，可运行以下命令离线计算命名空间容量。工具读取推理引擎和模型参数，每行输出一条 `namespace:bytes`。计算前无需在客户端开启偏移映射。
 
 ```bash
-"$CODE_ROOT/install/bin/cal_ns_sizes.sh" --config "$SDK_CONFIG"
+"$CODE_ROOT/install/bin/kv_ns_size_tool" --config "$SDK_CONFIG"
 ```
 
 ## 5. 启用 ExternalStore 并启动服务
