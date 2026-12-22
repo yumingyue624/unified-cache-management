@@ -98,38 +98,17 @@ void PrintUsage(const char* prog)
 
 int main(int argc, char** argv)
 {
-    std::string configPath;
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg(argv[i]);
-        if (arg == "-h" || arg == "--help") {
-            PrintUsage(argv[0]);
-            return 0;
-        }
-        if ((arg == "--config" || arg == "-c") && i + 1 < argc) {
-            configPath = argv[++i];
-            continue;
-        }
-        if (arg.rfind("--config=", 0) == 0) {
-            configPath = std::string(arg.substr(9));
-            continue;
-        }
-        if (!arg.empty() && arg[0] != '-' && configPath.empty()) {
-            configPath = std::string(arg);
-            continue;
-        }
-        std::cerr << "Error: unrecognized argument '" << arg << "'\n";
+    if (argc == 2 && (std::string_view(argv[1]) == "-h" || std::string_view(argv[1]) == "--help")) {
         PrintUsage(argv[0]);
-        return 2;
+        return 0;
     }
-
-    if (configPath.empty()) {
-        std::cerr << "Error: --config <path> is required\n";
+    if (argc != 3 || std::string_view(argv[1]) != "--config" || argv[2][0] == '\0') {
         PrintUsage(argv[0]);
         return 2;
     }
 
     kv::KvClientConfig clientConfig;
-    auto status = LoadToolConfig(configPath, clientConfig);
+    auto status = LoadToolConfig(argv[2], clientConfig);
     if (!status.ok()) {
         std::cerr << "Error: " << status.message << "\n";
         return 1;
