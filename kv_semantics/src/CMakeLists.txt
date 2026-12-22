@@ -180,8 +180,6 @@ else()
     set(KV_TOOL_INSTALL_DIR "${KV_CLIENT_INSTALL_LIBDIR}")
 endif()
 install(TARGETS kv_ns_size_tool RUNTIME DESTINATION "${KV_TOOL_INSTALL_DIR}" COMPONENT ucm)
-install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cal_ns_sizes.sh
-        DESTINATION "${KV_TOOL_INSTALL_DIR}" COMPONENT ucm)
 
 if(BUILD_MOONCAKE_PLUGIN)
     # find_path skips the prefix search when its cache entry is empty.
