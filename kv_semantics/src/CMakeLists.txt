@@ -174,12 +174,7 @@ set_target_properties(kv_client kv_transport PROPERTIES INSTALL_RPATH "$ORIGIN")
 install(TARGETS kv_client kv_transport
         LIBRARY DESTINATION "${KV_CLIENT_INSTALL_LIBDIR}" COMPONENT ucm)
 
-if(PROJECT_NAME STREQUAL "kv_semantics")
-    set(KV_TOOL_INSTALL_DIR "${CMAKE_INSTALL_BINDIR}")
-else()
-    set(KV_TOOL_INSTALL_DIR "${KV_CLIENT_INSTALL_LIBDIR}")
-endif()
-install(TARGETS kv_ns_size_tool RUNTIME DESTINATION "${KV_TOOL_INSTALL_DIR}" COMPONENT ucm)
+install(TARGETS kv_ns_size_tool RUNTIME DESTINATION "${KV_CLIENT_INSTALL_BINDIR}" COMPONENT ucm)
 
 if(BUILD_MOONCAKE_PLUGIN)
     # find_path skips the prefix search when its cache entry is empty.
