@@ -90,8 +90,16 @@ kv::Status CollectNamespaceSizes(const kv::KvClientConfig& config,
 
 void PrintUsage(const char* prog)
 {
-    std::cerr << "Usage: " << prog << " --config <kv_test_aicpu.conf>\n"
-              << "Outputs ONLY '<namespace>:<value_size>' lines to stdout for ASU DM setup.\n";
+    std::cerr << "Calculate namespace value sizes for ASU DM configuration.\n\n"
+              << "Usage:\n"
+              << "  " << prog << " --config <path>\n\n"
+              << "Options:\n"
+              << "  --config <path>  Path to the KVClient configuration file.\n"
+              << "  -h, --help       Show this help message and exit.\n\n"
+              << "Example:\n"
+              << "  " << prog << " --config kv_test_aicpu.conf\n\n"
+              << "Output:\n"
+              << "  <namespace>:<value_size_in_bytes>\n";
 }
 
 }  // namespace
