@@ -32,7 +32,7 @@
 
 namespace kv {
 
-struct NamespaceRemapper;
+class NamespaceRemapper;
 
 // The wire protocol reserves 24 bits for each slice length.
 constexpr std::uint64_t kMaxProtocolSliceLength = 0xFFFFFFULL;
