@@ -76,7 +76,6 @@ enum class SglangAttentionBackend {
 };
 
 struct VllmModelOptions {
-    bool swaBoundedReplay{false};
     AscendDeviceType deviceType{AscendDeviceType::A5};
     // GLM-5.3-Flash KDA lookahead width, independent of the physical MTP layer count.
     std::uint32_t numSpeculativeTokens{0};
