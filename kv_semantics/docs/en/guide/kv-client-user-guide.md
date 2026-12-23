@@ -229,18 +229,8 @@ order. Set `client.namespace_value_sizes` (or `KvClientConfig::namespaceValueSiz
 using resolved namespace names, for example `demo:4096,tenant_group0_pp0:8192`.
 Names are hashed to GNSIDs and matched to resolved keys. With no size configuration,
 `valueSizes` is empty; with configuration, unmatched namespaces have size 0.
-Read a size only for a successful hit. Query reports local metadata.
-
-File-backed FAKE requires the target namespace's logical size. With offset mapping
-enabled, the model layout supplies it. Otherwise configure `client.namespace_value_sizes`
-and use the matching namespace in requests. A missing size fails Store. Only successful
-payload bytes count, excluding alignment gaps. Until the total reaches the target,
-Query misses and Load fails. Write each fragment once from one process. Delete a
-partial key before replaying a whole write. Completed keys are immutable until Delete.
-
-Start with an empty directory when upgrading. Each `.bin` now starts with a 4-byte
-completion flag. Completed files survive restarts. The next Store discards any
-unfinished file left by a previous process.
+Read a size only for a successful hit. These are local configured sizes, not sizes
+queried from storage, and they do not enforce Store/Load lengths or offsets.
 
 | API | Contract |
 | --- | --- |

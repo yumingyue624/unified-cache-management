@@ -461,8 +461,18 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
     auto mode = std::ios::binary | std::ios::in | std::ios::out;
     if (first) { mode |= std::ios::trunc; }
     std::fstream output(path, mode);
-    if (!output || (first && !WriteState(output, kIncomplete))) { return false; }
-    output.seekp(DataOffset(offset));
+    if (!output) {
+        KV_ERROR("ASU fake backend failed to open store file nodeId={} key={} path={}.", nodeId,
+                 CacheKeyToHex(key), path.string());
+        return false;
+    }
+    if (first && !WriteState(output, kIncomplete)) { return false; }
+    output.seekp(DataOffset(offset), std::ios::beg);
+    if (!output) {
+        KV_ERROR("ASU fake backend failed to seek store file nodeId={} key={} path={} offset={}.",
+                 nodeId, CacheKeyToHex(key), path.string(), offset);
+        return false;
+    }
     output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     if (!output.flush()) { return false; }
 
@@ -488,9 +498,14 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
     }
     const auto path = KeyPath(config_.storePath, nodeId, key);
     std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        KV_ERROR("ASU fake backend failed to open load file nodeId={} key={} path={}.", nodeId,
+                 CacheKeyToHex(key), path.string());
+        return false;
+    }
     if (!IsComplete(input)) { return false; }
-    std::vector<char> buffer(length);
-    input.seekg(DataOffset(offset));
+    std::vector<char> buffer(length, 0);
+    input.seekg(DataOffset(offset), std::ios::beg);
     if (!input.read(buffer.data(), static_cast<std::streamsize>(length))) { return false; }
     const auto copyStatus =
         trans_->HostToDevice(buffer.data(), reinterpret_cast<void*>(addr), length);

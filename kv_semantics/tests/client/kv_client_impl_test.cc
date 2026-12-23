@@ -516,9 +516,7 @@ TransportFactory MakeFactory(const std::shared_ptr<TestState>& state)
 
 TransProviderFactory MakeProviderFactory(const std::shared_ptr<TestState>& state)
 {
-    return [state](const TransportConfig& config,
-                   const std::unordered_map<std::uint32_t, std::size_t>&,
-                   std::shared_ptr<TransProvider>& transProvider) {
+    return [state](const TransportConfig& config, std::shared_ptr<TransProvider>& transProvider) {
         ++state->createdProviders;
         transProvider = std::make_shared<ClientTestTransProvider>(config.nodeId, state);
         return Status::OK();

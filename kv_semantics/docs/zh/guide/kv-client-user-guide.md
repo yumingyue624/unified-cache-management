@@ -224,11 +224,7 @@ return status.ok() ? cleanupStatus : status;
 
 一次批量操作对应一个 TaskId。`Wait()` 返回总体状态，`TaskResult.entryStatus[i]` 对应原输入的第 `i` 项。Query 的 `queryResult.exists[i]` 对应第 `i` 个 key，`prefixHitKeys` 表示从第一项开始的连续命中数。先检查操作状态，再解释命中信息；查询命中后，还需等待 Load 完成才能使用数据。
 
-`QueryResult.valueSizes[i]` 可选地按输入顺序提供配置的逻辑字节数。通过 `client.namespace_value_sizes`（或 `KvClientConfig::namespaceValueSizes`）配置解析后的完整 namespace，例如 `demo:4096,tenant_group0_pp0:8192`；namespace 名求哈希生成 GNSID，再匹配解析后的 key。未配置任何长度时，该向量为空；配置后，未匹配的 namespace 对应 0。只在成功命中时读取长度。Query 返回本地配置的大小。
-
-文件模式 FAKE 需要目标 Namespace 的逻辑大小。开启 OffsetMap 时由模型布局提供，关闭时通过 `client.namespace_value_sizes` 配置并在请求中使用对应的 Namespace。缺少大小时 Store 失败。只累计成功写入的有效字节，对齐空隙不计入。写齐前 Query 返回 Miss，Load 失败。每个 Key 由同一进程写入，各分片互不重叠且只写一次。整块重写前先 Delete。写齐后，在 Delete 前重复 Store 不会覆盖数据。
-
-新版 `.bin` 增加了 4 字节完成标志，升级时请使用空目录。重启后已完成文件仍可用，未完成文件在下次 Store 时重新初始化。
+`QueryResult.valueSizes[i]` 可选地按输入顺序提供配置的逻辑字节数。通过 `client.namespace_value_sizes`（或 `KvClientConfig::namespaceValueSizes`）配置解析后的完整 namespace，例如 `demo:4096,tenant_group0_pp0:8192`；namespace 名求哈希生成 GNSID，再匹配解析后的 key。未配置任何长度时，该向量为空；配置后，未匹配的 namespace 对应 0。只在成功命中时读取长度。这是本地配置元数据，不是服务端查询出的实际长度，也不约束 Store/Load 长度或 offset。
 
 | 接口或资源 | 约定 |
 | --- | --- |

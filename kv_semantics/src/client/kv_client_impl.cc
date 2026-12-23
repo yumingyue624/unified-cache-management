@@ -103,7 +103,12 @@ KvClientImpl::KvClientImpl(TransportFactory transportFactory, ViewServerFactory 
       viewServerFactory_(std::move(viewServerFactory))
 {
     if (!transportFactory_) { transportFactory_ = CreateAsuTransport; }
-    if (!transProviderFactory_) { transProviderFactory_ = CreateTransProvider; }
+    if (!transProviderFactory_) {
+        transProviderFactory_ = [this](const TransportConfig& config,
+                                       std::shared_ptr<TransProvider>& provider) {
+            return CreateTransProvider(config, valueSizesByGnsid_, provider);
+        };
+    }
     if (!viewServerFactory_) { viewServerFactory_ = CreateDefaultViewServer; }
 }
 
@@ -148,8 +153,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
     if (!status.ok()) { return status; }
 
     std::shared_ptr<TransProvider> memoryProvider;
-    status =
-        transProviderFactory_(config.transportConfigs.front(), valueSizesByGnsid_, memoryProvider);
+    status = transProviderFactory_(config.transportConfigs.front(), memoryProvider);
     if (!status.ok()) { return WithContext(status, "create business-memory provider failed"); }
     if (!memoryProvider) {
         return Status::Error(StatusCode::INTERNAL_ERROR,
@@ -731,7 +735,7 @@ Status KvClientImpl::BuildTransport(NodeId nodeId, const NodeInfo& asuInfo,
     }
     const bool createdProvider = !transProvider;
     if (createdProvider) {
-        auto status = transProviderFactory_(config, valueSizesByGnsid_, transProvider);
+        auto status = transProviderFactory_(config, transProvider);
         if (!status.ok()) {
             return WithContext(
                 status, "create transport provider failed, nodeId=" + std::to_string(nodeId));
