@@ -204,7 +204,7 @@ output.realtime_file_max_bytes=104857600
 | 字段 | 说明 |
 | --- | --- |
 | `client.client_id` | 客户端标识 |
-| `client.namespace_value_sizes` | 可选的逗号分隔 `解析后namespace:正整数字节数`，提供 Query 长度元数据；重复 namespace 名报错，不设置 Store/Load 长度或 offset |
+| `client.namespace_value_sizes` | 可选的逗号分隔 `解析后namespace:正整数字节数`，提供 Query 长度元数据；重复 namespace 名报错。文件模式下，`kv-test` 使用 `kv_test` 命名空间，逻辑大小取 `kv.value_size`，压测时取 `bench.io_size`。 |
 | `client.max_inflight_tasks` | 客户端提交队列容量，并非全部未完成任务总数 |
 | `client.use_batch_io_for_single_key` | 单条 Load/Store 使用 batch 协议，默认 true |
 | `client.asu_shared_provider` | 0：每个 Transport 独立 Provider；1：共享 Provider |

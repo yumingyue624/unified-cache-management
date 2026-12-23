@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "kv_types.h"
 #include "trans_types.h"
@@ -90,6 +91,7 @@ public:
 };
 
 Status CreateTransProvider(const TransportConfig& config,
+                           const std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
                            std::shared_ptr<TransProvider>& transProvider);
 
 }  // namespace kv

@@ -47,8 +47,9 @@ class Router;
 namespace kv {
 
 using TransportFactory = std::function<std::unique_ptr<AsuTransport>()>;
-using TransProviderFactory =
-    std::function<Status(const TransportConfig&, std::shared_ptr<TransProvider>&)>;
+using TransProviderFactory = std::function<Status(
+    const TransportConfig&, const std::unordered_map<std::uint32_t, std::size_t>&,
+    std::shared_ptr<TransProvider>&)>;
 
 std::unique_ptr<KvClient> CreateKvClient(TransportFactory transportFactory);
 std::unique_ptr<KvClient> CreateKvClient(TransportFactory transportFactory,

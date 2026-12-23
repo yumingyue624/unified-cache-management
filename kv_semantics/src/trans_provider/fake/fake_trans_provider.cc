@@ -58,7 +58,15 @@ constexpr std::uint8_t kExistEntryExist = 0x1;
 constexpr std::uint32_t kExistSeekControlMask = 1U << 16;
 constexpr std::size_t kKeyLockCount = 256;
 
-std::array<std::shared_mutex, kKeyLockCount> g_keyMutexes;
+constexpr std::uint32_t kIncomplete = 0;
+constexpr std::uint32_t kComplete = 1;
+
+struct KeyBucket {
+    std::shared_mutex mutex;
+    std::unordered_map<std::filesystem::path, std::uint64_t> writtenBytes;
+};
+
+std::array<KeyBucket, kKeyLockCount> g_keyBuckets;
 
 std::uint64_t ReadU64(std::uint32_t low, std::uint32_t high)
 {
@@ -99,10 +107,7 @@ std::string KeyFileName(const BinaryKey& key)
     return stream.str();
 }
 
-std::shared_mutex& KeyMutex(const BinaryKey& key)
-{
-    return g_keyMutexes[KeyHash(key) % kKeyLockCount];
-}
+KeyBucket& GetKeyBucket(const BinaryKey& key) { return g_keyBuckets[KeyHash(key) % kKeyLockCount]; }
 
 std::filesystem::path AsuRoot(const std::string& storePath, NodeId nodeId)
 {
@@ -112,6 +117,24 @@ std::filesystem::path AsuRoot(const std::string& storePath, NodeId nodeId)
 std::filesystem::path KeyPath(const std::string& storePath, NodeId nodeId, const BinaryKey& key)
 {
     return AsuRoot(storePath, nodeId) / KeyFileName(key);
+}
+
+bool IsComplete(std::istream& input)
+{
+    std::uint32_t state;
+    return input.read(reinterpret_cast<char*>(&state), sizeof(state)) && state == kComplete;
+}
+
+bool WriteState(std::ostream& output, std::uint32_t state)
+{
+    output.seekp(0);
+    output.write(reinterpret_cast<const char*>(&state), sizeof(state));
+    return output.flush().good();
+}
+
+std::streamoff DataOffset(std::uint32_t offset)
+{
+    return static_cast<std::streamoff>(offset) + sizeof(std::uint32_t);
 }
 
 void PackCqeHeader(std::uint32_t* flagBuffer, std::uint16_t cid, std::uint16_t status)
@@ -391,7 +414,33 @@ Status FakeTransProvider::ResolveLocalAddress(const void* providerAddr, std::siz
 bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uint32_t offset,
                                    std::uint64_t addr, std::uint32_t length)
 {
-    std::unique_lock<std::shared_mutex> keyLock(KeyMutex(key));
+    auto& bucket = GetKeyBucket(key);
+    std::unique_lock<std::shared_mutex> keyLock(bucket.mutex);
+    // RequestAsuId reads the target kv_ns_id from the SQE.
+    const auto size = config_.valueSizesByGnsid.find(nodeId);
+    if (size == config_.valueSizesByGnsid.end() || size->second == 0) {
+        KV_ERROR("Missing fake backend value size for gnsid={}.", nodeId);
+        return false;
+    }
+    const auto path = KeyPath(config_.storePath, nodeId, key);
+    const auto progress = bucket.writtenBytes.find(path);
+    const bool first = progress == bucket.writtenBytes.end();
+    const auto written = first ? 0 : progress->second;
+    if (written > size->second || length > size->second - written) { return false; }
+
+    if (first) {
+        std::error_code error;
+        std::filesystem::create_directories(path.parent_path(), error);
+        if (error) { return false; }
+        if (std::filesystem::exists(path, error)) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) { return false; }
+            if (IsComplete(input)) { return true; }
+            if (input.bad()) { return false; }
+        }
+        if (error) { return false; }
+    }
+
     if (trans_ == nullptr) {
         KV_ERROR("ASU fake backend trans not initialized nodeId={} key={} addr={} length={}.",
                  nodeId, CacheKeyToHex(key), addr, length);
@@ -408,34 +457,30 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         return false;
     }
 
-    std::filesystem::create_directories(AsuRoot(config_.storePath, nodeId));
-    const auto path = KeyPath(config_.storePath, nodeId, key);
-    std::fstream output(path, std::ios::binary | std::ios::in | std::ios::out);
-    if (!output) {
-        // Create the file without truncating data written by another rank.
-        std::ofstream create(path, std::ios::binary | std::ios::app);
-        create.close();
-        output.open(path, std::ios::binary | std::ios::in | std::ios::out);
-    }
-    if (!output) {
-        KV_ERROR("ASU fake backend failed to open store file nodeId={} key={} path={}.", nodeId,
-                 CacheKeyToHex(key), path.string());
-        return false;
-    }
-    output.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
-    if (!output) {
-        KV_ERROR("ASU fake backend failed to seek store file nodeId={} key={} path={} offset={}.",
-                 nodeId, CacheKeyToHex(key), path.string(), offset);
-        return false;
-    }
+    // A partial file without in-memory progress belongs to a previous process.
+    auto mode = std::ios::binary | std::ios::in | std::ios::out;
+    if (first) { mode |= std::ios::trunc; }
+    std::fstream output(path, mode);
+    if (!output || (first && !WriteState(output, kIncomplete))) { return false; }
+    output.seekp(DataOffset(offset));
     output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    return output.good();
+    if (!output.flush()) { return false; }
+
+    // Successful fragments must be disjoint. Alignment gaps do not count.
+    const auto total = written + length;
+    if (total < size->second) {
+        bucket.writtenBytes[path] = total;
+        return true;
+    }
+    if (!WriteState(output, kComplete)) { return false; }
+    bucket.writtenBytes.erase(path);
+    return true;
 }
 
 bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint32_t offset,
                                   std::uint64_t addr, std::uint32_t length)
 {
-    std::shared_lock<std::shared_mutex> keyLock(KeyMutex(key));
+    std::shared_lock<std::shared_mutex> keyLock(GetKeyBucket(key).mutex);
     if (trans_ == nullptr) {
         KV_ERROR("ASU fake backend trans not initialized nodeId={} key={} addr={} length={}.",
                  nodeId, CacheKeyToHex(key), addr, length);
@@ -443,20 +488,10 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
     }
     const auto path = KeyPath(config_.storePath, nodeId, key);
     std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        KV_ERROR("ASU fake backend failed to open load file nodeId={} key={} path={}.", nodeId,
-                 CacheKeyToHex(key), path.string());
-        return false;
-    }
-    std::vector<char> buffer(length, 0);
-    input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    if (input) {
-        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const auto readCount = input.gcount();
-        if (readCount < static_cast<std::streamsize>(length)) {
-            std::fill(buffer.begin() + readCount, buffer.end(), 0);
-        }
-    }
+    if (!IsComplete(input)) { return false; }
+    std::vector<char> buffer(length);
+    input.seekg(DataOffset(offset));
+    if (!input.read(buffer.data(), static_cast<std::streamsize>(length))) { return false; }
     const auto copyStatus =
         trans_->HostToDevice(buffer.data(), reinterpret_cast<void*>(addr), length);
     if (!copyStatus.ok()) {
@@ -471,17 +506,20 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
 
 bool FakeTransProvider::DeleteKey(NodeId nodeId, const BinaryKey& key)
 {
-    std::unique_lock<std::shared_mutex> keyLock(KeyMutex(key));
+    auto& bucket = GetKeyBucket(key);
+    std::unique_lock<std::shared_mutex> keyLock(bucket.mutex);
     std::error_code errorCode;
-    std::filesystem::remove(KeyPath(config_.storePath, nodeId, key), errorCode);
+    const auto path = KeyPath(config_.storePath, nodeId, key);
+    std::filesystem::remove(path, errorCode);
+    if (!errorCode) { bucket.writtenBytes.erase(path); }
     return !errorCode;
 }
 
 bool FakeTransProvider::ExistsKey(NodeId nodeId, const BinaryKey& key)
 {
-    std::shared_lock<std::shared_mutex> keyLock(KeyMutex(key));
-    std::error_code errorCode;
-    return std::filesystem::exists(KeyPath(config_.storePath, nodeId, key), errorCode);
+    std::shared_lock<std::shared_mutex> keyLock(GetKeyBucket(key).mutex);
+    std::ifstream input(KeyPath(config_.storePath, nodeId, key), std::ios::binary);
+    return IsComplete(input);
 }
 
 Status FakeTransProvider::CompleteStore(NodeId nodeId, const std::uint32_t* request,

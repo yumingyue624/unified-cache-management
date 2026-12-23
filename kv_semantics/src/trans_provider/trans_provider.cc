@@ -1,6 +1,7 @@
 #include "trans_provider.h"
 #include <exception>
 #include <memory>
+#include <utility>
 #ifdef UCM_ASU_ENABLE_AICPU_PROVIDER
 #include "aicpu/aicpu_trans_provider.h"
 #endif
@@ -15,6 +16,7 @@
 namespace kv {
 
 Status CreateTransProvider(const TransportConfig& config,
+                           const std::unordered_map<std::uint32_t, std::size_t>& valueSizesByGnsid,
                            std::shared_ptr<TransProvider>& transProvider)
 {
     transProvider.reset();
@@ -31,8 +33,9 @@ Status CreateTransProvider(const TransportConfig& config,
         case TransProviderType::FAKE:
 #ifdef UCM_ASU_ENABLE_FAKE_PROVIDER
             try {
-                transProvider =
-                    std::make_shared<FakeTransProvider>(MakeFakeTransProviderConfig(config));
+                auto fakeConfig = MakeFakeTransProviderConfig(config);
+                fakeConfig.valueSizesByGnsid = valueSizesByGnsid;
+                transProvider = std::make_shared<FakeTransProvider>(std::move(fakeConfig));
                 return Status::OK();
             } catch (const std::exception& error) {
                 return Status::Error(

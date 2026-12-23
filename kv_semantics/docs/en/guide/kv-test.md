@@ -248,7 +248,7 @@ standalone file keys. Compatibility aliases are omitted.
 | Field | Description |
 | --- | --- |
 | `client.client_id` | Client identifier. |
-| `client.namespace_value_sizes` | Optional comma-separated `resolved_namespace:positive_bytes` entries. Supplies Query size metadata; duplicate namespace names are rejected. Does not set Store/Load sizes or offsets. |
+| `client.namespace_value_sizes` | Optional comma-separated `resolved_namespace:positive_bytes` entries. Supplies Query size metadata; duplicate namespace names are rejected. In file mode, `kv-test` uses namespace `kv_test` with logical size `kv.value_size` or `bench.io_size` for benchmarks. |
 | `client.max_inflight_tasks` | Client submission queue capacity; not the total number of unfinished tasks. |
 | `client.use_batch_io_for_single_key` | Use batch Load/Store protocol for one entry; defaults to true. |
 | `client.asu_shared_provider` | 0: independent provider per transport; 1: shared provider. |

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <sstream>
 #include <unordered_map>
+#include "key_resolver.h"
 #include "kv_metrics/metrics.h"
 #include "kv_metrics/standalone_metrics_backend.h"
 #include "kv_runtime_proxy.h"
@@ -437,6 +438,18 @@ int KvTestApp::Run(int argc, char** argv)
     }
 
     MaybePrepareFakeBackend(config);
+    if (HasFakeProvider(config) && !config.fakeBackend.completeImmediately) {
+        // Binary keys use the configured GNSID. Give kv-test a fixed-size namespace.
+        constexpr auto name = "kv_test";
+        const auto bytes =
+            options.command == CommandType::BENCH ? config.bench.ioSize : config.valueSize;
+        if (bytes != 0) { config.asuClientConfig.namespaceValueSizes[name] = bytes; }
+        for (auto& transport : config.asuClientConfig.transportConfigs) {
+            if (transport.providerType == kv::TransProviderType::FAKE) {
+                transport.attrs["kv_ns_id"] = std::to_string(kv::HashNamespace(name));
+            }
+        }
+    }
     const auto effectiveOptions = BuildEffectiveOptions(options, config);
 
     status = hcommConfigAdapter_.ValidateChannelSource(config);
