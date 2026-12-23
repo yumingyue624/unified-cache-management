@@ -35,6 +35,7 @@
 #include "key_resolver.h"
 #include "kv_types.h"
 #include "model_spec.h"
+#include "parser_common.h"
 
 namespace kv::test {
 namespace {
@@ -1015,6 +1016,19 @@ TEST(KvOffsetMapTest, SglangPreservesPlanOrderAndAlignsSliceStarts)
     const auto stride = 8704U;
     EXPECT_EQ(indexer.offsetMap.at(8448U).asuOffset, stride);
     EXPECT_EQ(indexer.valueSizeBytes, 77U * stride + 8448U);
+}
+
+TEST(KvOffsetMapTest, ParseInferenceEngineReportsInvalidValues)
+{
+    InferenceEngine engine = InferenceEngine::GENERIC;
+    ASSERT_TRUE(ParseInferenceEngine("vllm_ascend", engine).ok());
+    EXPECT_EQ(engine, InferenceEngine::VLLM_ASCEND);
+    ASSERT_TRUE(ParseInferenceEngine("sglang", engine).ok());
+    EXPECT_EQ(engine, InferenceEngine::SGLANG);
+    EXPECT_EQ(ParseInferenceEngine("unknown", engine).code, StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(engine, InferenceEngine::SGLANG);
+    ASSERT_TRUE(ParseInferenceEngine("generic", engine).ok());
+    EXPECT_EQ(engine, InferenceEngine::GENERIC);
 }
 
 TEST(KvOffsetMapTest, ClientFileReaderKeepsRuntimeFieldsAndEngineFallback)

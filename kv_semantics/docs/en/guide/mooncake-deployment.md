@@ -240,6 +240,12 @@ When mapping is enabled, KVClient aligns the start of each slice to 512 bytes. I
 
 When enabling offset mapping, match the model settings in [kv_test_aicpu.conf](../../../kv_test/kv_test_aicpu.conf) to your engine configuration and set `model.base_kvns` to the Mooncake tenant name. KVClient computes namespace sizes at initialization. Do not reuse cached data after changing the layout.
 
+To calculate namespace sizes offline, run the following command after installing the standalone SDK. The tool reads the engine and model settings and prints one `namespace:bytes` line per namespace. It can run before you enable offset mapping on the client.
+
+```bash
+"$CODE_ROOT/install/bin/kv_ns_size_tool" --config "$SDK_CONFIG"
+```
+
 ## 5. Enabling ExternalStore and Starting the Service
 
 ### 5.1 Startup Environment
