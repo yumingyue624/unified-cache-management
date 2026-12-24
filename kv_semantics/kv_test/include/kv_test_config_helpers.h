@@ -8,6 +8,6 @@ bool HasFakeProvider(const KvTestConfig& config);
 bool IsAivProviderMode(const KvTestConfig& config);
 bool IsAicpuProviderMode(const KvTestConfig& config);
 DeviceAllocationPolicy AllocationPolicyForConfig(const KvTestConfig& config);
-void MaybePrepareFakeBackend(KvTestConfig& config);
+void MaybePrepareFakeBackend(KvTestConfig& config, std::uint64_t valueSize);
 
 }  // namespace kv::bench
