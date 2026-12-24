@@ -429,21 +429,20 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
     const auto progress = bucket.writtenBytes.find(path);
     const bool hasWriteProgress = progress != bucket.writtenBytes.end();
     const auto writtenBytes = hasWriteProgress ? progress->second : 0;
-    if (writtenBytes > valueSize || length > valueSize - writtenBytes) { return false; }
+    if (writtenBytes > valueSize || length > valueSize - writtenBytes) {
+        KV_ERROR("FAKE store exceeds value size: gnsid={} written={} length={} valueSize={}.",
+                 nodeId, writtenBytes, length, valueSize);
+        return false;
+    }
 
     if (!hasWriteProgress) {
-        std::error_code error;
-        const bool exists = std::filesystem::exists(path, error);
-        if (error) { return false; }
-        if (exists) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) { return false; }
-            if (IsKeyWriteComplete(input)) { return true; }
-            if (input.bad()) { return false; }
-        } else {
-            std::filesystem::create_directories(path.parent_path(), error);
-            if (error) { return false; }
+        std::ifstream input(path, std::ios::binary);
+        if (IsKeyWriteComplete(input)) {
+            KV_DEBUG("Skip store for complete FAKE key: gnsid={} key={}.", nodeId,
+                     CacheKeyToHex(key));
+            return true;
         }
+        if (input.bad()) { return false; }
     }
 
     if (trans_ == nullptr) {
@@ -462,9 +461,14 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         return false;
     }
 
-    auto mode = std::ios::binary | std::ios::in | std::ios::out;
-    if (!hasWriteProgress) { mode |= std::ios::trunc; }
-    std::fstream output(path, mode);
+    std::filesystem::create_directories(AsuRoot(config_.storePath, nodeId));
+    std::fstream output(path, std::ios::binary | std::ios::in | std::ios::out);
+    if (!output) {
+        // Create the file without truncating data written by another rank.
+        std::ofstream create(path, std::ios::binary | std::ios::app);
+        create.close();
+        output.open(path, std::ios::binary | std::ios::in | std::ios::out);
+    }
     if (!output) {
         KV_ERROR("ASU fake backend failed to open store file nodeId={} key={} path={}.", nodeId,
                  CacheKeyToHex(key), path.string());
@@ -510,7 +514,13 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
     if (!IsKeyWriteComplete(input)) { return false; }
     std::vector<char> buffer(length, 0);
     input.seekg(DataOffset(offset), std::ios::beg);
-    if (!input.read(buffer.data(), static_cast<std::streamsize>(length))) { return false; }
+    if (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const auto readCount = input.gcount();
+        if (readCount < static_cast<std::streamsize>(length)) {
+            std::fill(buffer.begin() + readCount, buffer.end(), 0);
+        }
+    }
     const auto copyStatus =
         trans_->HostToDevice(buffer.data(), reinterpret_cast<void*>(addr), length);
     if (!copyStatus.ok()) {

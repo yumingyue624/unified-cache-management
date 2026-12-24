@@ -304,7 +304,7 @@ TEST(FakeTransProviderTest, PublishesOnlyAfterAllDisjointPayloadBytesAcrossProvi
     batch.kv_ns_id = 7;
     batch.entries = {
         {1024, key, src, 1, 512},
-        {0,    key, src, 1, 513}
+        {2048, key, src, 1, 513}
     };
     batch.batch_number = batch.entries.size();
     std::vector<std::uint32_t> request(kSqeDwordCount +
@@ -335,8 +335,10 @@ TEST(FakeTransProviderTest, PublishesOnlyAfterAllDisjointPayloadBytesAcrossProvi
     ASSERT_TRUE(first.StoreBytes(7, key, 0, src, 512));
     ASSERT_TRUE(second.LoadBytes(7, key, 0, dst, 512));
     EXPECT_EQ(target.front(), 'a');
-    std::filesystem::resize_file(path, 4 + 1024 + 511);
-    EXPECT_FALSE(first.LoadBytes(7, key, 1024, dst, 512));
+    std::filesystem::resize_file(path, 4 + 511);
+    ASSERT_TRUE(first.LoadBytes(7, key, 0, dst, 512));
+    EXPECT_EQ(target[510], 'a');
+    EXPECT_EQ(target[511], 0);
     std::filesystem::remove_all(root);
 }
 
@@ -358,7 +360,8 @@ TEST(FakeTransProviderTest, DeleteAndRestartDiscardPartialProgress)
     alignas(512) std::array<char, 512> source{};
     const auto addr = reinterpret_cast<std::uint64_t>(source.data());
     ASSERT_TRUE(provider.StoreBytes(1, key, 0, addr, 512));
-    EXPECT_EQ(std::filesystem::file_size(path), 4 + 512);
+    EXPECT_EQ(std::filesystem::file_size(path), 4 + 1024);
+    EXPECT_FALSE(provider.ExistsKey(1, key));
     ASSERT_TRUE(provider.DeleteKey(1, key));
     ASSERT_TRUE(provider.StoreBytes(1, key, 512, addr, 512));
     EXPECT_FALSE(provider.ExistsKey(1, key));
