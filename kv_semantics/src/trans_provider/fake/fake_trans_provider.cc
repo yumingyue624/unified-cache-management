@@ -137,6 +137,53 @@ std::streamoff DataOffset(std::uint32_t offset)
     return static_cast<std::streamoff>(offset) + sizeof(std::uint32_t);
 }
 
+Status CopyStorePayload(runtime::Trans* trans, std::uint64_t addr, std::vector<char>& buffer)
+{
+    if (!trans) {
+        return Status::Error(StatusCode::NOT_INITIALIZED, "fake backend trans not initialized");
+    }
+    return trans->DeviceToHost(reinterpret_cast<void*>(addr), buffer.data(), buffer.size());
+}
+
+enum class KeyFileState { NeedsInitialization, Complete, Error };
+
+KeyFileState InspectKeyFile(const std::filesystem::path& path)
+{
+    std::error_code error;
+    const bool exists = std::filesystem::exists(path, error);
+    if (error) { return KeyFileState::Error; }
+    if (!exists) { return KeyFileState::NeedsInitialization; }
+
+    std::ifstream input(path, std::ios::binary);
+    if (!input) { return KeyFileState::Error; }
+    if (IsKeyWriteComplete(input)) { return KeyFileState::Complete; }
+    return input.bad() ? KeyFileState::Error : KeyFileState::NeedsInitialization;
+}
+
+bool OpenKeyFileForStore(const std::filesystem::path& path, bool hasWriteProgress,
+                         std::fstream& output)
+{
+    auto mode = std::ios::binary | std::ios::in | std::ios::out;
+    if (hasWriteProgress) {
+        output.open(path, mode);
+        return output.good();
+    }
+
+    // Without an in-memory byte count, an incomplete file must be rebuilt.
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) { return false; }
+    output.open(path, mode | std::ios::trunc);
+    return output && SetKeyWriteState(output, kKeyWriteIncomplete);
+}
+
+bool WriteKeyFragment(std::fstream& output, std::uint32_t offset, const std::vector<char>& buffer)
+{
+    output.seekp(DataOffset(offset), std::ios::beg);
+    output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    return output.flush().good();
+}
+
 void PackCqeHeader(std::uint32_t* flagBuffer, std::uint16_t cid, std::uint16_t status)
 {
     flagBuffer[0] = 0;
@@ -415,41 +462,29 @@ Status FakeTransProvider::ResolveLocalAddress(const void* providerAddr, std::siz
 bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uint32_t offset,
                                    std::uint64_t addr, std::uint32_t length)
 {
-    auto& bucket = GetKeyBucket(key);
-    std::unique_lock<std::shared_mutex> keyLock(bucket.mutex);
     // RequestAsuId reads the target kv_ns_id from the SQE.
-    const auto size = config_.valueSizesByGnsid.find(nodeId);
-    if (size == config_.valueSizesByGnsid.end() || size->second == 0) {
+    const auto sizeIt = config_.valueSizesByGnsid.find(nodeId);
+    if (sizeIt == config_.valueSizesByGnsid.end() || sizeIt->second == 0) {
         KV_ERROR("Missing fake backend value size for gnsid={}.", nodeId);
         return false;
     }
+    const auto valueSize = sizeIt->second;
     const auto path = KeyPath(config_.storePath, nodeId, key);
+    auto& bucket = GetKeyBucket(key);
+    std::unique_lock<std::shared_mutex> keyLock(bucket.mutex);
     const auto progress = bucket.writtenBytes.find(path);
-    const bool first = progress == bucket.writtenBytes.end();
-    const auto written = first ? 0 : progress->second;
-    if (written > size->second || length > size->second - written) { return false; }
+    const bool hasWriteProgress = progress != bucket.writtenBytes.end();
+    const auto writtenBytes = hasWriteProgress ? progress->second : 0;
+    if (writtenBytes > valueSize || length > valueSize - writtenBytes) { return false; }
 
-    if (first) {
-        std::error_code error;
-        std::filesystem::create_directories(path.parent_path(), error);
-        if (error) { return false; }
-        if (std::filesystem::exists(path, error)) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) { return false; }
-            if (IsKeyWriteComplete(input)) { return true; }
-            if (input.bad()) { return false; }
-        }
-        if (error) { return false; }
+    if (!hasWriteProgress) {
+        const auto state = InspectKeyFile(path);
+        if (state == KeyFileState::Error) { return false; }
+        if (state == KeyFileState::Complete) { return true; }
     }
 
-    if (trans_ == nullptr) {
-        KV_ERROR("ASU fake backend trans not initialized nodeId={} key={} addr={} length={}.",
-                 nodeId, CacheKeyToHex(key), addr, length);
-        return false;
-    }
     std::vector<char> buffer(length);
-    const auto copyStatus =
-        trans_->DeviceToHost(reinterpret_cast<void*>(addr), buffer.data(), length);
+    const auto copyStatus = CopyStorePayload(trans_.get(), addr, buffer);
     if (!copyStatus.ok()) {
         KV_ERROR(
             "ASU fake backend device-to-host copy failed nodeId={} key={} addr={} length={} "
@@ -458,28 +493,17 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         return false;
     }
 
-    // A partial file without in-memory progress belongs to a previous process.
-    auto mode = std::ios::binary | std::ios::in | std::ios::out;
-    if (first) { mode |= std::ios::trunc; }
-    std::fstream output(path, mode);
-    if (!output) {
-        KV_ERROR("ASU fake backend failed to open store file nodeId={} key={} path={}.", nodeId,
-                 CacheKeyToHex(key), path.string());
-        return false;
-    }
-    if (first && !SetKeyWriteState(output, kKeyWriteIncomplete)) { return false; }
-    output.seekp(DataOffset(offset), std::ios::beg);
-    if (!output) {
-        KV_ERROR("ASU fake backend failed to seek store file nodeId={} key={} path={} offset={}.",
+    std::fstream output;
+    if (!OpenKeyFileForStore(path, hasWriteProgress, output) ||
+        !WriteKeyFragment(output, offset, buffer)) {
+        KV_ERROR("ASU fake backend failed to store fragment nodeId={} key={} path={} offset={}.",
                  nodeId, CacheKeyToHex(key), path.string(), offset);
         return false;
     }
-    output.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    if (!output.flush()) { return false; }
 
     // Successful fragments must be disjoint. Alignment gaps do not count.
-    const auto total = written + length;
-    if (total < size->second) {
+    const auto total = writtenBytes + length;
+    if (total < valueSize) {
         bucket.writtenBytes[path] = total;
         return true;
     }
