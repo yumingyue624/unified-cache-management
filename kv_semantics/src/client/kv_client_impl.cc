@@ -127,10 +127,9 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto sizes = std::make_shared<std::unordered_map<std::uint32_t, std::size_t>>();
-    auto layoutStatus = InitModelLayout(config, *sizes, offsetMaps_, namespaceRemapper_);
+    auto layoutStatus =
+        InitModelLayout(config, valueSizesByGnsid_, offsetMaps_, namespaceRemapper_);
     if (!layoutStatus.ok()) { return layoutStatus; }
-    valueSizesByGnsid_ = std::move(sizes);
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
@@ -210,7 +209,7 @@ Status KvClientImpl::Shutdown()
         snapshot = std::move(snapshot_);
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
-        valueSizesByGnsid_.reset();
+        valueSizesByGnsid_.clear();
         namespaceRemapper_.remapBySourceGnsid.clear();
         offsetMaps_.clear();
         viewServer_.reset();
@@ -539,8 +538,8 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
     if (opType == AsuOpType::QUERY) {
         ctx->queryResult.exists.assign(keys.size(), 0);
         std::lock_guard<std::mutex> lock{mutex_};
-        if (valueSizesByGnsid_ && !valueSizesByGnsid_->empty()) {
-            const auto& sizes = *valueSizesByGnsid_;
+        const auto& sizes = valueSizesByGnsid_;
+        if (!sizes.empty()) {
             auto& valueSizes = ctx->queryResult.valueSizes;
             valueSizes.reserve(keys.size());
             for (const auto& key : ctx->keys) {

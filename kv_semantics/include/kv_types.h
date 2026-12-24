@@ -27,7 +27,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -239,7 +238,7 @@ struct TransportConfig {
     std::unordered_map<std::string, std::string> attrs;
 
     // Logical object sizes supplied by the client to file-backed FAKE providers.
-    std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>> valueSizesByGnsid;
+    std::unordered_map<std::uint32_t, std::size_t> valueSizesByGnsid;
 };
 
 enum class SharedProviderMode : std::uint8_t { INDEPENDENT = 0, SHARED = 1 };
