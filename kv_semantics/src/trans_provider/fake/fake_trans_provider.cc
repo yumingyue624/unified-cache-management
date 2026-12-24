@@ -133,11 +133,9 @@ struct KeyBucket {
     std::unordered_map<std::filesystem::path, std::uint64_t> writtenBytes;
 };
 
-KeyBucket& GetKeyBucket(const BinaryKey& key)
-{
-    static std::array<KeyBucket, kKeyLockCount> buckets;
-    return buckets[KeyHash(key) % kKeyLockCount];
-}
+std::array<KeyBucket, kKeyLockCount> g_keyBuckets;
+
+KeyBucket& GetKeyBucket(const BinaryKey& key) { return g_keyBuckets[KeyHash(key) % kKeyLockCount]; }
 
 enum class StoreDecision { Write, Skip, Error };
 
