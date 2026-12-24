@@ -61,6 +61,13 @@ constexpr std::size_t kKeyLockCount = 256;
 constexpr std::uint32_t kKeyWriteIncomplete = 0;
 constexpr std::uint32_t kKeyWriteComplete = 1;
 
+struct KeyBucket {
+    std::shared_mutex mutex;
+    std::unordered_map<std::filesystem::path, std::uint64_t> writtenBytes;
+};
+
+std::array<KeyBucket, kKeyLockCount> g_keyBuckets;
+
 std::uint64_t ReadU64(std::uint32_t low, std::uint32_t high)
 {
     return static_cast<std::uint64_t>(low) | (static_cast<std::uint64_t>(high) << 32);
@@ -127,13 +134,6 @@ std::streamoff DataOffset(std::uint32_t offset)
 {
     return static_cast<std::streamoff>(offset) + sizeof(std::uint32_t);
 }
-
-struct KeyBucket {
-    std::shared_mutex mutex;
-    std::unordered_map<std::filesystem::path, std::uint64_t> writtenBytes;
-};
-
-std::array<KeyBucket, kKeyLockCount> g_keyBuckets;
 
 KeyBucket& GetKeyBucket(const BinaryKey& key) { return g_keyBuckets[KeyHash(key) % kKeyLockCount]; }
 
