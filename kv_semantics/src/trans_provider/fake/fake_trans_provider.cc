@@ -327,6 +327,7 @@ private:
 FakeTransProviderConfig MakeFakeTransProviderConfig(const TransportConfig& config)
 {
     FakeTransProviderConfig fakeConfig;
+    fakeConfig.valueSizesByGnsid = config.valueSizesByGnsid;
     fakeConfig.deviceId = config.deviceId < 0 ? 0 : config.deviceId;
     auto pathIter = config.attrs.find("fake_backend.path");
     if (pathIter != config.attrs.end() && !pathIter->second.empty()) {
@@ -417,8 +418,10 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
     auto& bucket = GetKeyBucket(key);
     std::unique_lock<std::shared_mutex> keyLock(bucket.mutex);
     // RequestAsuId reads the target kv_ns_id from the SQE.
-    const auto size = config_.valueSizesByGnsid.find(nodeId);
-    if (size == config_.valueSizesByGnsid.end() || size->second == 0) {
+    const auto& sizes = config_.valueSizesByGnsid;
+    if (!sizes) { return false; }
+    const auto size = sizes->find(nodeId);
+    if (size == sizes->end() || size->second == 0) {
         KV_ERROR("Missing fake backend value size for gnsid={}.", nodeId);
         return false;
     }

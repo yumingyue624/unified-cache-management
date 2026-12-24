@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -197,6 +198,8 @@ struct NodeInfo {
     std::vector<NodeEndpoint> endpoints;
 };
 
+using ValueSizesByGnsid = std::unordered_map<std::uint32_t, std::size_t>;
+
 struct TransportConfig {
     // TODO: 拆分Config，按逻辑模块细化
     std::string nodeName;
@@ -236,6 +239,9 @@ struct TransportConfig {
     // Transport attrs loaded from config, including SQE request attrs
     // (kv_ns_id, dtype, dspec, lr, sc) and send attrs (kernel_count, quiet_count).
     std::unordered_map<std::string, std::string> attrs;
+
+    // Logical object sizes supplied by the client to file-backed FAKE providers.
+    std::shared_ptr<const ValueSizesByGnsid> valueSizesByGnsid;
 };
 
 enum class SharedProviderMode : std::uint8_t { INDEPENDENT = 0, SHARED = 1 };

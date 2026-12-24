@@ -103,12 +103,7 @@ KvClientImpl::KvClientImpl(TransportFactory transportFactory, ViewServerFactory 
       viewServerFactory_(std::move(viewServerFactory))
 {
     if (!transportFactory_) { transportFactory_ = CreateAsuTransport; }
-    if (!transProviderFactory_) {
-        transProviderFactory_ = [this](const TransportConfig& config,
-                                       std::shared_ptr<TransProvider>& provider) {
-            return CreateTransProvider(config, valueSizesByGnsid_, provider);
-        };
-    }
+    if (!transProviderFactory_) { transProviderFactory_ = CreateTransProvider; }
     if (!viewServerFactory_) { viewServerFactory_ = CreateDefaultViewServer; }
 }
 
@@ -132,9 +127,10 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto layoutStatus =
-        InitModelLayout(config, valueSizesByGnsid_, offsetMaps_, namespaceRemapper_);
+    auto sizes = std::make_shared<ValueSizesByGnsid>();
+    auto layoutStatus = InitModelLayout(config, *sizes, offsetMaps_, namespaceRemapper_);
     if (!layoutStatus.ok()) { return layoutStatus; }
+    valueSizesByGnsid_ = std::move(sizes);
     config_ = config;
     keyResolver_ = CreateDefaultKeyResolver(config.keyResolution, configuredNamespaceId);
     viewServer_ = viewServerFactory_(config);
@@ -142,7 +138,10 @@ Status KvClientImpl::Init(const KvClientConfig& config)
         return Status::Error(StatusCode::NOT_INITIALIZED, "view server factory returned null");
     }
     transportConfigs_.clear();
-    for (const auto& transportConfig : config.transportConfigs) {
+    for (auto& transportConfig : config_.transportConfigs) {
+        if (transportConfig.providerType == TransProviderType::FAKE) {
+            transportConfig.valueSizesByGnsid = valueSizesByGnsid_;
+        }
         transportConfigs_[transportConfig.nodeId] = transportConfig;
     }
     const auto queueDepth =
@@ -153,7 +152,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
     if (!status.ok()) { return status; }
 
     std::shared_ptr<TransProvider> memoryProvider;
-    status = transProviderFactory_(config.transportConfigs.front(), memoryProvider);
+    status = transProviderFactory_(config_.transportConfigs.front(), memoryProvider);
     if (!status.ok()) { return WithContext(status, "create business-memory provider failed"); }
     if (!memoryProvider) {
         return Status::Error(StatusCode::INTERNAL_ERROR,
@@ -211,7 +210,7 @@ Status KvClientImpl::Shutdown()
         snapshot = std::move(snapshot_);
         retiredTransports = std::move(retiredTransports_);
         config_ = KvClientConfig{};
-        valueSizesByGnsid_.clear();
+        valueSizesByGnsid_.reset();
         namespaceRemapper_.remapBySourceGnsid.clear();
         offsetMaps_.clear();
         viewServer_.reset();
@@ -540,8 +539,8 @@ Status KvClientImpl::SubmitAsync(AsuOpType opType, const std::vector<CacheKey>& 
     if (opType == AsuOpType::QUERY) {
         ctx->queryResult.exists.assign(keys.size(), 0);
         std::lock_guard<std::mutex> lock{mutex_};
-        const auto& sizes = valueSizesByGnsid_;
-        if (!sizes.empty()) {
+        if (valueSizesByGnsid_ && !valueSizesByGnsid_->empty()) {
+            const auto& sizes = *valueSizesByGnsid_;
             auto& valueSizes = ctx->queryResult.valueSizes;
             valueSizes.reserve(keys.size());
             for (const auto& key : ctx->keys) {

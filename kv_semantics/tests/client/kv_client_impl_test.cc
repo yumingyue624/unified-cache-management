@@ -698,6 +698,29 @@ TEST(KvClientImplTest, Provider_SharedModeUsesOneProviderForAllTransports)
     EXPECT_EQ(state->initProviders[20], state->initProviders[30]);
 }
 
+TEST(KvClientImplTest, FakeProvidersShareResolvedNamespaceSizes)
+{
+    for (auto mode : {SharedProviderMode::INDEPENDENT, SharedProviderMode::SHARED}) {
+        auto state = std::make_shared<TestState>();
+        auto config = MakeConfig({10, 20});
+        config.sharedProviderMode = mode;
+        config.namespaceValueSizes.emplace("cache", 1024);
+        std::shared_ptr<const ValueSizesByGnsid> sizes;
+        auto factory = MakeProviderFactory(state);
+        auto client = CreateKvClient(
+            MakeFactory(state),
+            [&](const TransportConfig& transport, std::shared_ptr<TransProvider>& provider) {
+                if (state->createdProviders == 0) { sizes = transport.valueSizesByGnsid; }
+                EXPECT_EQ(transport.valueSizesByGnsid, sizes);
+                return factory(transport, provider);
+            });
+        ASSERT_TRUE(client->Init(config).ok());
+        ASSERT_NE(sizes, nullptr);
+        EXPECT_EQ(sizes->at(HashNamespace("cache")), 1024U);
+        EXPECT_EQ(state->createdProviders, mode == SharedProviderMode::SHARED ? 1U : 3U);
+    }
+}
+
 TEST(KvClientImplTest, Provider_InvalidSharedModeIsRejected)
 {
     auto state = std::make_shared<TestState>();
