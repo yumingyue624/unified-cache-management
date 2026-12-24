@@ -58,8 +58,8 @@ constexpr std::uint8_t kExistEntryExist = 0x1;
 constexpr std::uint32_t kExistSeekControlMask = 1U << 16;
 constexpr std::size_t kKeyLockCount = 256;
 
-constexpr std::uint32_t kIncomplete = 0;
-constexpr std::uint32_t kComplete = 1;
+constexpr std::uint32_t kKeyWriteIncomplete = 0;
+constexpr std::uint32_t kKeyWriteComplete = 1;
 
 struct KeyBucket {
     std::shared_mutex mutex;
@@ -119,13 +119,13 @@ std::filesystem::path KeyPath(const std::string& storePath, NodeId nodeId, const
     return AsuRoot(storePath, nodeId) / KeyFileName(key);
 }
 
-bool IsComplete(std::istream& input)
+bool IsKeyWriteComplete(std::istream& input)
 {
     std::uint32_t state;
-    return input.read(reinterpret_cast<char*>(&state), sizeof(state)) && state == kComplete;
+    return input.read(reinterpret_cast<char*>(&state), sizeof(state)) && state == kKeyWriteComplete;
 }
 
-bool WriteState(std::ostream& output, std::uint32_t state)
+bool SetKeyWriteState(std::ostream& output, std::uint32_t state)
 {
     output.seekp(0);
     output.write(reinterpret_cast<const char*>(&state), sizeof(state));
@@ -436,7 +436,7 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         if (std::filesystem::exists(path, error)) {
             std::ifstream input(path, std::ios::binary);
             if (!input) { return false; }
-            if (IsComplete(input)) { return true; }
+            if (IsKeyWriteComplete(input)) { return true; }
             if (input.bad()) { return false; }
         }
         if (error) { return false; }
@@ -467,7 +467,7 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
                  CacheKeyToHex(key), path.string());
         return false;
     }
-    if (first && !WriteState(output, kIncomplete)) { return false; }
+    if (first && !SetKeyWriteState(output, kKeyWriteIncomplete)) { return false; }
     output.seekp(DataOffset(offset), std::ios::beg);
     if (!output) {
         KV_ERROR("ASU fake backend failed to seek store file nodeId={} key={} path={} offset={}.",
@@ -483,7 +483,7 @@ bool FakeTransProvider::StoreBytes(NodeId nodeId, const BinaryKey& key, std::uin
         bucket.writtenBytes[path] = total;
         return true;
     }
-    if (!WriteState(output, kComplete)) { return false; }
+    if (!SetKeyWriteState(output, kKeyWriteComplete)) { return false; }
     bucket.writtenBytes.erase(path);
     return true;
 }
@@ -504,7 +504,7 @@ bool FakeTransProvider::LoadBytes(NodeId nodeId, const BinaryKey& key, std::uint
                  CacheKeyToHex(key), path.string());
         return false;
     }
-    if (!IsComplete(input)) { return false; }
+    if (!IsKeyWriteComplete(input)) { return false; }
     std::vector<char> buffer(length, 0);
     input.seekg(DataOffset(offset), std::ios::beg);
     if (!input.read(buffer.data(), static_cast<std::streamsize>(length))) { return false; }
@@ -535,7 +535,7 @@ bool FakeTransProvider::ExistsKey(NodeId nodeId, const BinaryKey& key)
 {
     std::shared_lock<std::shared_mutex> keyLock(GetKeyBucket(key).mutex);
     std::ifstream input(KeyPath(config_.storePath, nodeId, key), std::ios::binary);
-    return IsComplete(input);
+    return IsKeyWriteComplete(input);
 }
 
 Status FakeTransProvider::CompleteStore(NodeId nodeId, const std::uint32_t* request,
