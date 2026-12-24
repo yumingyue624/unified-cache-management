@@ -2,13 +2,11 @@
 #include <algorithm>
 #include <string>
 #include <utility>
-#include "key_resolver.h"
 
 namespace kv::bench {
 namespace {
 
 constexpr int kFakeBackendAclDeviceId = 0;
-constexpr auto kFakeNamespace = "kv_test";
 
 bool HasProvider(const KvTestConfig& config, kv::TransProviderType providerType)
 {
@@ -20,7 +18,8 @@ bool HasProvider(const KvTestConfig& config, kv::TransProviderType providerType)
 }
 
 void PatchFakeBackendTransportConfig(kv::TransportConfig& config,
-                                     const KvTestFakeBackendConfig& fakeConfig)
+                                     const KvTestFakeBackendConfig& fakeConfig,
+                                     std::uint32_t namespaceId)
 {
     const auto fakeBackendDeviceId =
         config.deviceId < 0 ? kFakeBackendAclDeviceId : config.deviceId;
@@ -28,9 +27,8 @@ void PatchFakeBackendTransportConfig(kv::TransportConfig& config,
     config.providerType = kv::TransProviderType::FAKE;
     config.attrs.try_emplace("kernel_count", "1");
     config.attrs.try_emplace("quiet_count", "1");
-    const auto namespaceId =
-        fakeConfig.completeImmediately ? config.nodeId : kv::HashNamespace(kFakeNamespace);
-    config.attrs["kv_ns_id"] = std::to_string(namespaceId);
+    config.attrs["kv_ns_id"] =
+        std::to_string(fakeConfig.completeImmediately ? config.nodeId : namespaceId);
     config.attrs.try_emplace("dtype", "0");
     config.attrs.try_emplace("dspec", "0");
     config.attrs.try_emplace("lr", "false");
@@ -72,7 +70,8 @@ DeviceAllocationPolicy AllocationPolicyForConfig(const KvTestConfig& config)
                                      : DeviceAllocationPolicy::DEFAULT;
 }
 
-void MaybePrepareFakeBackend(KvTestConfig& config, std::uint64_t valueSize)
+void MaybePrepareFakeBackend(KvTestConfig& config, std::uint64_t valueSize,
+                             std::uint32_t namespaceId)
 {
     if (!HasFakeProvider(config)) { return; }
 
@@ -87,7 +86,7 @@ void MaybePrepareFakeBackend(KvTestConfig& config, std::uint64_t valueSize)
     }
     for (auto& transportConfig : config.asuClientConfig.transportConfigs) {
         if (transportConfig.providerType == kv::TransProviderType::FAKE) {
-            PatchFakeBackendTransportConfig(transportConfig, config.fakeBackend);
+            PatchFakeBackendTransportConfig(transportConfig, config.fakeBackend, namespaceId);
         }
     }
 }
