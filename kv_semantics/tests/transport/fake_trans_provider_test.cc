@@ -208,10 +208,10 @@ TEST(FakeTransProviderTest, NamespaceIsolatesStoreLoadQueryAndDeleteForTheSameKe
                        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     FakeTransProviderConfig config;
     config.storePath = path.string();
-    config.valueSizesByGnsid = std::make_shared<const ValueSizesByGnsid>(ValueSizesByGnsid{
-        {7, 512},
-        {9, 512}
-    });
+    auto sizes = std::make_shared<std::unordered_map<std::uint32_t, std::size_t>>();
+    sizes->emplace(7, 512);
+    sizes->emplace(9, 512);
+    config.valueSizesByGnsid = sizes;
     config.latencyUs = 0;
     FakeTransProvider provider(config);
     BinaryKey bytes{};
@@ -288,10 +288,10 @@ TEST(FakeTransProviderTest, PublishesOnlyAfterAllDisjointPayloadBytesAcrossProvi
                        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     FakeTransProviderConfig config;
     config.storePath = root.string();
-    config.valueSizesByGnsid = std::make_shared<const ValueSizesByGnsid>(ValueSizesByGnsid{
-        {7, 1024},
-        {9, 512 }
-    });
+    auto sizes = std::make_shared<std::unordered_map<std::uint32_t, std::size_t>>();
+    sizes->emplace(7, 1024);
+    sizes->emplace(9, 512);
+    config.valueSizesByGnsid = sizes;
     FakeTransProvider first(config);
     FakeTransProvider second(config);
     BinaryKey key{std::byte{1}};
@@ -351,9 +351,9 @@ TEST(FakeTransProviderTest, DeleteAndRestartDiscardPartialProgress)
                        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     FakeTransProviderConfig config;
     config.storePath = root.string();
-    config.valueSizesByGnsid = std::make_shared<const ValueSizesByGnsid>(ValueSizesByGnsid{
-        {1, 1024}
-    });
+    auto sizes = std::make_shared<std::unordered_map<std::uint32_t, std::size_t>>();
+    sizes->emplace(1, 1024);
+    config.valueSizesByGnsid = sizes;
     FakeTransProvider provider(config);
     BinaryKey key{std::byte{1}};
     const auto path = root / "asu-1" / FakeBackendKeyFileName(key);

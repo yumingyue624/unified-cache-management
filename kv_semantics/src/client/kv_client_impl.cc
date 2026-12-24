@@ -127,7 +127,7 @@ Status KvClientImpl::Init(const KvClientConfig& config)
                                            ? 0U
                                            : ParseConfigUint32(namespaceAttr->second, 0);
 
-    auto sizes = std::make_shared<ValueSizesByGnsid>();
+    auto sizes = std::make_shared<std::unordered_map<std::uint32_t, std::size_t>>();
     auto layoutStatus = InitModelLayout(config, *sizes, offsetMaps_, namespaceRemapper_);
     if (!layoutStatus.ok()) { return layoutStatus; }
     valueSizesByGnsid_ = std::move(sizes);

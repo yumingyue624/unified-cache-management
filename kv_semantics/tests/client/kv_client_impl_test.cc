@@ -705,7 +705,7 @@ TEST(KvClientImplTest, FakeProvidersShareResolvedNamespaceSizes)
         auto config = MakeConfig({10, 20});
         config.sharedProviderMode = mode;
         config.namespaceValueSizes.emplace("cache", 1024);
-        std::shared_ptr<const ValueSizesByGnsid> sizes;
+        std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>> sizes;
         auto factory = MakeProviderFactory(state);
         auto client = CreateKvClient(
             MakeFactory(state),
