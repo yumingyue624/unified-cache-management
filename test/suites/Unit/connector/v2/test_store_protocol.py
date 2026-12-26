@@ -30,7 +30,7 @@ def test_connector_sets_recompute_tokens_from_graph_mode(
 
     from ucm.integration.vllm.v2 import ucm_connector
 
-    context = Mock()
+    context = Mock(launch_config={"enable_metrics": False}, worker_rank=None)
     monkeypatch.setattr(
         ucm_connector.UCMRuntimeContext, "from_vllm_config", Mock(return_value=context)
     )
@@ -46,8 +46,12 @@ def test_connector_sets_recompute_tokens_from_graph_mode(
         kv_transfer_config=NS(),
     )
 
-    ucm_connector.UCMConnector(config, KVConnectorRole.SCHEDULER, kv_cache_config)
-    scheduler.assert_called_once_with(context, recompute_tokens=expected)
+    connector = ucm_connector.UCMConnector(
+        config, KVConnectorRole.SCHEDULER, kv_cache_config
+    )
+    scheduler.assert_called_once_with(
+        context, recompute_tokens=expected, metrics=connector._store_metrics
+    )
     assert not ucm_connector.UCMConnector.requires_piecewise_for_cudagraph({})
 
 
@@ -73,7 +77,7 @@ def test_runtime_resolves_layerwise_mode(
     monkeypatch.setattr(runtime, "_load_launch_config", lambda _: launch_config)
     monkeypatch.setattr(runtime, "_dump_raw_kv_cache_config", Mock())
     monkeypatch.setattr(
-        kv_cache_utils, "resolve_kv_cache_block_sizes", lambda *_: (128, 128)
+        kv_cache_utils, "resolve_kv_cache_block_sizes", lambda *_: (128, 32)
     )
     monkeypatch.setattr(
         runtime.ParallelTopology,
@@ -109,6 +113,7 @@ def test_runtime_resolves_layerwise_mode(
     context = runtime.UCMRuntimeContext.from_vllm_config(
         config, KVConnectorRole.SCHEDULER, NS(kv_cache_layout="LBHNC")
     )
+    assert context.hash_block_size == 32
     assert context.use_prefetch is launch_config.get("use_prefetch", True)
     assert context.use_layerwise is expected
     assert logger.warning.call_count == int(warn)
@@ -2418,6 +2423,127 @@ def _shard_worker(monkeypatch, topology, rank, spec, groups):
     client._tasks = {}
     client._sub_job_ids = count(2, 2)
     return worker
+
+
+@pytest.mark.parametrize(
+    ("tail_tokens", "wa_blocks", "restore_blocks"),
+    [
+        (16, [103, 107, 111], [107]),
+        (24, [102, 103, 106, 107, 110, 111], [106, 107]),
+    ],
+)
+def test_wa_dump_each_chunk_and_restore_shorter_prefix(
+    tail_tokens, wa_blocks, restore_blocks
+):
+    from ucm.integration.vllm.v2.dispatch_planner import build_dispatch_plans
+    from ucm.integration.vllm.v2.kv_cache_spec import (
+        KVCacheSpecKind,
+        UCMKVCacheGroupSpec,
+        UCMKVCacheSpec,
+        groups_by_restore_policy,
+    )
+    from ucm.integration.vllm.v2.runtime import make_ucm_chunk_ids
+
+    groups = (
+        UCMKVCacheGroupSpec(0, 16, frozenset({KVCacheSpecKind.FULL_ATTENTION})),
+        UCMKVCacheGroupSpec(
+            1, 16, frozenset({KVCacheSpecKind.SLIDING_WINDOW}), tail_tokens=tail_tokens
+        ),
+    )
+    spec = UCMKVCacheSpec(groups, 64, "cpu")
+    hashes = tuple(bytes([i]) * 16 for i in range(4))
+    args = (
+        spec,
+        groups_by_restore_policy(spec),
+        hashes,
+        (range(1, 17), range(100, 116)),
+    )
+    shards = {0: ((0, 0),), 1: ((0, 0),)}
+
+    # One prefill step completes three chunks and starts a fourth.
+    fa_dump, wa_dump = build_dispatch_plans(
+        *args, 0, 208, is_load=False, shards_by_group=shards
+    )
+    assert fa_dump.token_starts.tolist() == [0, 64, 128]
+    assert wa_dump.token_starts.tolist() == [0, 64, 128]
+    assert wa_dump.all_ucm_keys == make_ucm_chunk_ids(hashes[:3], group_id=1)
+    assert wa_dump.vllm_block_ids_by_group[0].tolist() == wa_blocks
+
+    # A step starting inside chunk 2 must not dump chunk 1 again.
+    _, wa_resume = build_dispatch_plans(
+        *args, 80, 208, is_load=False, shards_by_group=shards
+    )
+    assert wa_resume.token_starts.tolist() == [64, 128]
+    assert wa_resume.all_ucm_keys == wa_dump.all_ucm_keys[1:]
+    remaining_blocks = wa_blocks[spec.blocks_per_chunk[1] :]
+    assert wa_resume.vllm_block_ids_by_group[0].tolist() == remaining_blocks
+
+    # A shorter request needs both FA chunks but only the second WA window.
+    fa_load, wa_load = build_dispatch_plans(
+        *args, 0, 128, is_load=True, shards_by_group=shards
+    )
+    assert fa_load.token_starts.tolist() == [0, 64]
+    assert wa_load.token_starts.tolist() == [64]
+    assert wa_load.all_ucm_keys == wa_dump.all_ucm_keys[1:2]
+    assert wa_load.vllm_block_ids_by_group[0].tolist() == restore_blocks
+
+
+@pytest.mark.parametrize(
+    ("connector_config", "wa_pins"),
+    [
+        ({}, (103, 107, 111)),
+        ({"wa_dump_block_wise": True}, (103, 107, 111)),
+        ({"wa_dump_block_wise": False}, (111,)),
+    ],
+)
+def test_wa_dump_block_wise_config_reaches_scheduler_plans(connector_config, wa_pins):
+    from ucm.integration.vllm.v2.connector_scheduler import (
+        UCMConnectorScheduler,
+        _dump_plan_block_ids,
+    )
+    from ucm.integration.vllm.v2.kv_cache_spec import (
+        KVCacheSpecKind,
+        UCMKVCacheGroupSpec,
+        UCMKVCacheSpec,
+    )
+    from ucm.integration.vllm.v2.runtime import (
+        UCM_CONNECTOR_V2_NAME,
+        ParallelTopology,
+        _parse_launch_config,
+    )
+
+    entry = {
+        "ucm_connector_name": UCM_CONNECTOR_V2_NAME,
+        "ucm_connector_config": connector_config,
+    }
+    groups = (
+        UCMKVCacheGroupSpec(0, 64, frozenset({KVCacheSpecKind.FULL_ATTENTION})),
+        UCMKVCacheGroupSpec(
+            1, 16, frozenset({KVCacheSpecKind.SLIDING_WINDOW}), tail_tokens=16
+        ),
+    )
+    spec = UCMKVCacheSpec(groups, 64, "cpu")
+    context = NS(
+        spec=spec,
+        parallel_topology=ParallelTopology(),
+        launch_config=_parse_launch_config({"ucm_connectors": [entry]}),
+        fingerprint="wa-dump",
+        num_hash_lookahead_tokens=0,
+    )
+    scheduler = UCMConnectorScheduler(context)
+    scheduler.shards_by_group = {0: ((0, 0),), 1: ((0, 0),)}
+    state = NS(chunk_hashes=tuple(bytes([i]) * 16 for i in range(4)))
+    tables = ([1, 2, 3, 4], range(100, 116))
+
+    fa, wa = scheduler.build_dispatch_plans(state, tables, 0, 208, is_load=False)
+    assert _dump_plan_block_ids(fa, spec.blocks_per_chunk) == (1, 2, 3)
+    assert len(wa.all_ucm_keys) == len(wa_pins)
+    assert _dump_plan_block_ids(wa, spec.blocks_per_chunk) == wa_pins
+
+    _, load = scheduler.build_dispatch_plans(state, tables, 0, 192, is_load=True)
+    assert load.token_starts.tolist() == [128]
+    assert load.all_ucm_keys == wa.all_ucm_keys[-1:]
+    assert load.vllm_block_ids_by_group[0].tolist() == [111]
 
 
 def test_filtered_replica_rotation_preserves_absolute_chunks(monkeypatch):
